@@ -13,7 +13,7 @@ reserved for a repo that is `complete` **and** passes the independent rubric in
 | `empty` | no product files after scaffold/harness paths are excluded |
 | `scaffold` | product files exist, but < 30 nonblank sampled lines **or** no test file |
 | `partial` | product files, tests with assertions, but build/verification/outcome is not green: no successful build turn, verdict missing or not `READY`, or any structural check failing |
-| `complete` | product files ≥ 30 lines, test files with assertions, `VERIFICATION_REPORT.md` with `READY`, ≥ 1 successful build turn, and no failing structural checks |
+| `complete` | product files ≥ 30 lines, test files with assertions, harness verdict `READY` in `VERIFICATION_HARNESS.md` (legacy repos: `VERIFICATION_REPORT.md`), ≥ 1 successful build turn, and no failing structural checks |
 
 Thresholds are proposals, pending calibration on a hand-checked sample. They
 are not a quality gate and never alter `--strict`.

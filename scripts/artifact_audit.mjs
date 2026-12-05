@@ -6,7 +6,8 @@
  *   - ideas: required fields, minimum lengths, no placeholders, problem !== solution
  *   - critiques: JSON with strength/weakness/suggestion, each substantive
  *   - build repos: a real run+commit, product files outside the scaffold,
- *     a test, VERIFICATION_REPORT.md, and a parseable Verdict line
+ *     a test, and the harness-owned VERIFICATION_HARNESS.md verdict (legacy
+ *     repos fall back to the agent's VERIFICATION_REPORT.md)
  *
  * Read-only by default: D1 via the Cloudflare HTTP API + public GitHub repos.
  * `--persist` writes a compact result to `event_quality` (the only write), so
@@ -32,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { findOverScopedIdeas } from "./lib/scope_audit.mjs";
 import { completionTier, COMPLETION_TIERS } from "./lib/completion_tier.mjs";
 import { hasSuccessfulTurn, allTurnsFailed } from "./lib/build_outcome.mjs";
+import { HARNESS_REPORT, AGENT_REPORT, chooseVerificationReport } from "./lib/verification_report.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -192,6 +194,7 @@ const NON_PRODUCT = new Set([
   "opencode-turn.log",
   "opencode-turn.err.log",
   "VERIFICATION_REPORT.md",
+  "VERIFICATION_HARNESS.md",
   "VERIFICATION_NOTE.log",
   "VERIFICATION_FAILURE.log",
 ]);
@@ -459,31 +462,55 @@ export async function auditBuild(team) {
     notes.push("test files contain no assertion-like calls");
   }
 
-  if (blobs.includes("VERIFICATION_REPORT.md")) {
-    checks.has_verification_report = true;
-    const report = await gh(`/repos/${team.repo_url}/contents/VERIFICATION_REPORT.md`);
+  // The harness report is authoritative whenever it exists, even if its
+  // content cannot be read: falling back to the agent's report in that case is
+  // exactly how a stale agent READY would outlive a failing harness result.
+  const harnessPresent = blobs.includes(HARNESS_REPORT);
+  const agentPresent = blobs.includes(AGENT_REPORT);
+  let harnessContent = null;
+  let agentContent = null;
+  if (harnessPresent) {
+    const report = await gh(`/repos/${team.repo_url}/contents/${HARNESS_REPORT}`);
     if (report.status === 200 && report.json?.content) {
-      const content = Buffer.from(report.json.content, "base64").toString("utf8");
-      const m = content.match(
-        /(?:^|\n)\s*(?:#+\s*)?\*{0,2}Verdict\*{0,2}\s*:?\s*\*{0,2}\s*(READY|NOT READY|UNVERIFIED)/i,
-      );
-      checks.report_has_verdict = !!m;
-      verdict = m ? m[1].toUpperCase() : null;
-      if (!m) notes.push("VERIFICATION_REPORT.md has no parseable Verdict line");
-      else if (verdict === "NOT READY") notes.push("report verdict is NOT READY (honest output; not a contract failure)");
-      else if (verdict === "UNVERIFIED") notes.push("report verdict is UNVERIFIED: verification did not complete this turn (warning, not a contract failure)");
+      harnessContent = Buffer.from(report.json.content, "base64").toString("utf8");
     } else {
-      notes.push(`report content HTTP ${report.status}`);
+      harnessContent = "";
+      notes.push(`harness report content HTTP ${report.status}`);
     }
-  } else if (quotaKilled) {
-    waived.add("has_verification_report");
-    waived.add("report_has_verdict");
-    notes.push(
-      "VERIFICATION_REPORT.md is missing after a quota_hold with no successful turn — " +
-        "the free-tier handoff can kill the turn before the report; warning only",
-    );
-  } else {
-    notes.push("VERIFICATION_REPORT.md is missing");
+  } else if (agentPresent) {
+    const report = await gh(`/repos/${team.repo_url}/contents/${AGENT_REPORT}`);
+    if (report.status === 200 && report.json?.content) {
+      agentContent = Buffer.from(report.json.content, "base64").toString("utf8");
+    } else {
+      agentContent = "";
+      notes.push(`agent report content HTTP ${report.status}`);
+    }
+  }
+  const chosen = chooseVerificationReport({ blobs, harnessContent, agentContent });
+  checks.has_verification_report = !!chosen.path;
+  checks.report_has_verdict = !!chosen.verdict;
+  verdict = chosen.verdict;
+  if (chosen.source === "agent") {
+    notes.push("using legacy agent VERIFICATION_REPORT.md — this repo has no harness report");
+  }
+  if (chosen.path && !chosen.verdict) {
+    notes.push(`${chosen.path} has no parseable Verdict line`);
+  } else if (verdict === "NOT READY") {
+    notes.push("report verdict is NOT READY (honest output; not a contract failure)");
+  } else if (verdict === "UNVERIFIED") {
+    notes.push("report verdict is UNVERIFIED: verification did not complete this turn (warning, not a contract failure)");
+  }
+  if (!chosen.path) {
+    if (quotaKilled) {
+      waived.add("has_verification_report");
+      waived.add("report_has_verdict");
+      notes.push(
+        "no harness or agent verification report after a quota_hold with no successful turn — " +
+          "the free-tier handoff can kill the turn before the report; warning only",
+      );
+    } else {
+      notes.push("no harness or agent verification report");
+    }
   }
 
   const failed = failList();
