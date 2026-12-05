@@ -34,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import { findOverScopedIdeas } from "./lib/scope_audit.mjs";
 import { completionTier, COMPLETION_TIERS } from "./lib/completion_tier.mjs";
 import { hasSuccessfulTurn, allTurnsFailed } from "./lib/build_outcome.mjs";
-import { HARNESS_REPORT, AGENT_REPORT, chooseVerificationReport } from "./lib/verification_report.mjs";
+import { HARNESS_REPORT, AGENT_REPORT, chooseVerificationReport, harnessReportFreshness } from "./lib/verification_report.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -504,6 +504,15 @@ export async function auditBuild(team) {
   checks.has_verification_report = !!chosen.path;
   checks.report_has_verdict = !!chosen.verdict;
   verdict = chosen.verdict;
+  const freshness = chosen.source === "harness"
+    ? harnessReportFreshness(chosen.content, team.latest_turn_id)
+    : null;
+  if (freshness && !freshness.current) {
+    notes.push(
+      `harness report is stale: report turn ${freshness.turnId ?? "(missing)"} vs latest dispatched turn ${team.latest_turn_id ?? "(none)"}; treating verdict as UNVERIFIED`,
+    );
+    verdict = "UNVERIFIED";
+  }
   if (chosen.source === "agent") {
     notes.push("using legacy agent VERIFICATION_REPORT.md — this repo has no harness report");
   }
@@ -511,7 +520,7 @@ export async function auditBuild(team) {
     notes.push(`${chosen.path} has no parseable Verdict line`);
   } else if (verdict === "NOT READY") {
     notes.push("report verdict is NOT READY (honest output; not a contract failure)");
-  } else if (verdict === "UNVERIFIED") {
+  } else if (verdict === "UNVERIFIED" && !(freshness && !freshness.current)) {
     notes.push("report verdict is UNVERIFIED: verification did not complete this turn (warning, not a contract failure)");
   }
   if (!chosen.path) {
@@ -715,6 +724,9 @@ async function main() {
          SUM(CASE WHEN b.head_sha IS NOT NULL THEN 1 ELSE 0 END) AS with_sha,
          SUM(CASE WHEN b.conclusion = 'success' THEN 1 ELSE 0 END) AS successful_turns,
          SUM(CASE WHEN b.conclusion = 'failure' THEN 1 ELSE 0 END) AS failed_turns,
+         (SELECT b2.turn_id FROM build_turns b2
+           WHERE b2.team_id = t.id
+           ORDER BY b2.turn_number DESC LIMIT 1) AS latest_turn_id,
          EXISTS (SELECT 1 FROM ops_alerts a
                  WHERE a.kind = 'quota_hold' AND a.event_id = t.event_id
                    AND a.task_type = t.team_name) AS quota_hold

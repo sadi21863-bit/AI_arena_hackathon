@@ -39,7 +39,13 @@ import { weightedPanelScore } from "../src/judges/panel-score.ts";
 import { partialJudgingAlert } from "../src/observability/partial-judging.ts";
 import { MAX_DERIVED_PER_EVENT, QUOTA_PENALTY, isDerivedClass, quotaPenalty } from "../src/conduct/quota.ts";
 import { CONDUCT_SATURATION_RATIO, PRIVILEGE_LIMIT, conductSaturationDue } from "../src/conduct/limits.ts";
-import { HARNESS_REPORT, AGENT_REPORT, chooseVerificationReport } from "./lib/verification_report.mjs";
+import {
+  HARNESS_REPORT,
+  AGENT_REPORT,
+  chooseVerificationReport,
+  parseTurnId,
+  harnessReportFreshness,
+} from "./lib/verification_report.mjs";
 
 // Cohen's kappa: known 2x2 example. fail=0, weak=1, pass=2.
 // A: fail, fail, pass, pass; B: fail, fail, pass, weak.
@@ -563,6 +569,17 @@ assert.equal(legacyAgentOnly.verdict, "READY", "legacy repos without a harness r
 
 assert.equal(chooseVerificationReport({}).path, null);
 
+// A harness report only describes the latest turn. Match, mismatch, and a
+// missing turn id must be distinguishable so the audit can downgrade stale
+// verdicts instead of treating an old READY as current.
+const currentHarness = "# Harness verification — turn t1\n\n- Turn: `t1`\n\n## Verdict\nREADY\n";
+assert.equal(parseTurnId(currentHarness), "t1");
+assert.deepEqual(harnessReportFreshness(currentHarness, "t1"), { turnId: "t1", current: true });
+assert.deepEqual(harnessReportFreshness(currentHarness, "t2"), { turnId: "t1", current: false });
+const noTurnId = "# Harness verification\n\n## Verdict\nREADY\n";
+assert.equal(parseTurnId(noTurnId), null);
+assert.deepEqual(harnessReportFreshness(noTurnId, "t1"), { turnId: null, current: false });
+
 // The workflow must write the harness report every turn (no "if absent"
 // escape), carry the turn id, and commit even after the output gate fails.
 const harnessWorkflowText = fs.readFileSync(
@@ -583,7 +600,14 @@ const publishStep = /- name: Publish harness report to arena-harness[\s\S]*?(?=\
 assert.ok(publishStep, "harness report must be published to a side branch");
 assert.match(publishStep, /refs\/heads\/arena-harness/);
 assert.match(publishStep, /\[skip ci\]/, "the side-branch push must not trigger Product CI");
+assert.match(publishStep, /GIT_CONFIG_GLOBAL:\s*\/dev\/null/, "global git config must be disabled");
+assert.match(publishStep, /GIT_CONFIG_SYSTEM:\s*\/dev\/null/, "system git config must be disabled");
+assert.match(publishStep, /-c core\.hooksPath=\/dev\/null/, "git hooks must be disabled");
+assert.match(publishStep, /PUBLISH_DIR=.*RUNNER_TEMP/, "publish repo must live in RUNNER_TEMP");
+assert.match(publishStep, /cd "\$PUBLISH_DIR"/, "publish must operate in the fresh repo");
+assert.match(publishStep, /git init -q/, "publish must initialize a fresh repo");
+assert.doesNotMatch(publishStep, /git hash-object|git mktree|commit-tree/, "publish must not use the workspace repo");
 const commitStep = /- name: Commit progress[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
-assert.match(commitStep, /if: \$\{\{ !cancelled\(\)/, "commit must run after a failed output gate");
+assert.doesNotMatch(commitStep, /^\s+if:/m, "Commit progress must stay unconditional as on master");
 
 console.log("ops rule tests passed");

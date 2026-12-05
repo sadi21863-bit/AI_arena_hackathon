@@ -1096,11 +1096,6 @@ jobs:
         # HEAD (and drops any untracked file inside it) so a subverted agent
         # or a compromised dependency can never push a workflow file that
         # would then execute on a NORMAL runner with full secrets and egress.
-        # Runs after a failed output gate too: the harness report must reach
-        # history even when the turn produced no product work. `!cancelled()`
-        # alone is safe here because turnstart must have succeeded for there
-        # to be a valid workspace to commit.
-        if: ${{ !cancelled() && steps.turnstart.outcome == 'success' }}
         env:
           ARENA_PUSH_TOKEN: ${{ secrets.ARENA_PUSH_TOKEN }}
         run: |
@@ -1188,25 +1183,40 @@ jobs:
         # commit there would make a no-output turn look like progress, so the
         # report goes to a single-commit side branch instead. `[skip ci]` keeps
         # the team's own Product CI from running on this non-product branch.
+        #
+        # Security: the agent's workspace repo may contain planted hooks,
+        # aliases, or config. Publish from a fresh repo in RUNNER_TEMP with
+        # global/system config and hooks disabled; never touch the workspace
+        # .git.
         if: ${{ !cancelled() && steps.harness_report.outcome == 'success' && steps.turnstart.outcome == 'success' }}
         env:
           ARENA_PUSH_TOKEN: ${{ secrets.ARENA_PUSH_TOKEN }}
+          SIDE_BRANCH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_SYSTEM: /dev/null
         run: |
           set -euo pipefail
           TURN_ID="${{ github.event.inputs.turn_id || github.event.client_payload.turn_id }}"
-          REPORT="${RUNNER_TEMP}/VERIFICATION_HARNESS.md"
-          test -s "$REPORT"
-          blob=$(git hash-object -w "$REPORT")
-          tree=$(printf '100644 blob %s\tVERIFICATION_HARNESS.md\n' "$blob" | git mktree)
-          commit=$(git -c user.name="arena-bot[${{ github.event.inputs.team || github.event.client_payload.team }}]" \
+          PUBLISH_DIR="${RUNNER_TEMP}/arena-harness-publish"
+          rm -rf "$PUBLISH_DIR"
+          mkdir -p "$PUBLISH_DIR"
+          cp "${RUNNER_TEMP}/VERIFICATION_HARNESS.md" "$PUBLISH_DIR/VERIFICATION_HARNESS.md"
+          cd "$PUBLISH_DIR"
+          git init -q
+          git add VERIFICATION_HARNESS.md
+          git -c core.hooksPath=/dev/null \
+            -c user.name="arena-bot[${{ github.event.inputs.team || github.event.client_payload.team }}]" \
             -c user.email="arena-bot@users.noreply.github.com" \
-            commit-tree "$tree" -m "Harness verification $TURN_ID [skip ci]")
+            commit -m "Harness verification $TURN_ID [skip ci]"
           if [ -n "$ARENA_PUSH_TOKEN" ]; then
-            git config --unset-all http.https://github.com/.extraheader 2>/dev/null || true
-            git push --force "https://x-access-token:${ARENA_PUSH_TOKEN}@github.com/${{ github.repository }}.git" "$commit:refs/heads/arena-harness"
+            TOKEN="$ARENA_PUSH_TOKEN"
           else
-            git push --force origin "$commit:refs/heads/arena-harness"
+            TOKEN="$SIDE_BRANCH_TOKEN"
           fi
+          git -c core.hooksPath=/dev/null push --force \
+            "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" \
+            HEAD:refs/heads/arena-harness
+          rm -rf "$PUBLISH_DIR"
 
       - name: Upload turn log as artifact
         if: always()

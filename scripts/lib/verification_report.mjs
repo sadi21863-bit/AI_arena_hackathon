@@ -31,6 +31,38 @@ export function parseVerdict(content) {
 }
 
 /**
+ * Turn id from the harness report. The explicit `- Turn:` line is preferred;
+ * the header is a fallback for older report shapes.
+ *
+ * @param {unknown} content
+ * @returns {string | null}
+ */
+export function parseTurnId(content) {
+  if (typeof content !== "string") return null;
+  const line = content.match(/(?:^|\n)\s*-\s*Turn:\s*`?([^\s`]+)`?/i);
+  if (line) return line[1];
+  const header = content.match(/^#\s*Harness verification[^\n]*?turn\s+([^\s`]+)/im);
+  return header ? header[1] : null;
+}
+
+/**
+ * A harness report is only current when its turn id matches the latest
+ * dispatched turn for that team. A stale report's verdict must not be used as
+ * if it described the latest turn.
+ *
+ * @param {unknown} content
+ * @param {unknown} latestTurnId
+ * @returns {{ turnId: string | null, current: boolean }}
+ */
+export function harnessReportFreshness(content, latestTurnId) {
+  const turnId = parseTurnId(content);
+  return {
+    turnId,
+    current: Boolean(turnId && latestTurnId && String(turnId) === String(latestTurnId)),
+  };
+}
+
+/**
  * Choose the authoritative report.
  *
  * `harnessContent` is a string whenever the harness report was found,
