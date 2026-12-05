@@ -867,9 +867,14 @@ jobs:
               RO_MOUNTS+=(-v "${{ github.workspace }}/$rel:/workspace/$rel:ro")
             fi
           done
+          # 256, not 50 (2026-12-05): a 3-file Vitest suite spawns one fork
+          # worker per file; at 50 pids the workers died at startup ("Worker
+          # forks emitted error") while the same suite passed at 256 and at
+          # 50 with --maxWorkers=1. Match the Phase A agent container's 256
+          # ceiling; keep network=none and read-only unchanged.
           for attempt in $(seq 1 $ATTEMPTS); do
             docker run --rm \
-              --cpus="2" --memory="4g" --memory-swap="4g" --pids-limit=50 \
+              --cpus="2" --memory="4g" --memory-swap="4g" --pids-limit=256 \
               --network=none --read-only \
               --tmpfs /tmp:noexec,nosuid,size=200m,mode=1777 \
               --user="$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges:true \

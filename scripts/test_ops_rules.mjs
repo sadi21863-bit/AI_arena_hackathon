@@ -370,6 +370,24 @@ assert.ok(
   "apply order doc must list the migration",
 );
 
+// Phase B harness limits (2026-12-05): the locked-down verification container
+// runs the team's own `npm test`. Three Vitest fork workers exceed a 50-pid
+// ceiling and die at startup; 256 matches the Phase A agent container and
+// passed the same 3-file suite in a controlled run. Keep the isolation flags.
+const harnessWorkflow = fs.readFileSync(
+  path.join(repoRoot, ".github", "workflows", "team-build-turn.yml"),
+  "utf8",
+);
+const phaseB = /- name: Phase B[^\n]*locked-down verification[^\n]*\n[\s\S]*?docker run --rm[\s\S]*?--pids-limit=(\d+)[\s\S]*?--network=none --read-only/.exec(harnessWorkflow);
+assert.ok(phaseB, "Phase B verification docker block must exist");
+assert.equal(Number(phaseB[1]), 256, "Phase B must allow the Vitest fork pool (256, not 50)");
+assert.match(phaseB[0], /--read-only/, "Phase B must stay read-only");
+assert.match(phaseB[0], /--network=none/, "Phase B must stay network-isolated");
+assert.ok(
+  !/--pids-limit=50\b/.test(harnessWorkflow),
+  "the 50-pid ceiling that killed Vitest workers must not return",
+);
+
 // Apply the migration to an in-memory SQLite database when node:sqlite is
 // available, and prove the uniqueness contract with a real insert.
 try {
