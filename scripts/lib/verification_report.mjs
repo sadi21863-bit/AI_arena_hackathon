@@ -33,15 +33,17 @@ export function parseVerdict(content) {
 /**
  * Choose the authoritative report.
  *
- * `harnessContent` is a string whenever the blob exists, including `""` for an
- * unreadable/failed fetch. That sentinel is what prevents a stale agent READY
- * from winning when the harness report is present but broken.
+ * `harnessContent` is a string whenever the harness report was found,
+ * including `""` for an unreadable/failed fetch. That sentinel is what
+ * prevents a stale agent READY from winning when the harness report exists
+ * but is broken. The harness report is normally read from the `arena-harness`
+ * side branch, so this function does not depend on the product branch's tree.
  *
- * @param {{ blobs: string[], harnessContent?: string | null, agentContent?: string | null }} input
+ * @param {{ harnessContent?: string | null, agentContent?: string | null }} input
  * @returns {{ path: string | null, source: "harness" | "agent" | null, content: string | null, verdict: "READY" | "NOT READY" | "UNVERIFIED" | null }}
  */
-export function chooseVerificationReport({ blobs, harnessContent = null, agentContent = null }) {
-  if (blobs.includes(HARNESS_REPORT) && typeof harnessContent === "string") {
+export function chooseVerificationReport({ harnessContent = null, agentContent = null } = {}) {
+  if (typeof harnessContent === "string") {
     return {
       path: HARNESS_REPORT,
       source: "harness",
@@ -49,7 +51,7 @@ export function chooseVerificationReport({ blobs, harnessContent = null, agentCo
       verdict: parseVerdict(harnessContent),
     };
   }
-  if (blobs.includes(AGENT_REPORT) && typeof agentContent === "string") {
+  if (typeof agentContent === "string") {
     return {
       path: AGENT_REPORT,
       source: "agent",

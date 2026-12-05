@@ -535,7 +535,6 @@ assert.match(thrown.notify_error ?? "", /network down/);
 // report must not fall back to the agent's READY either.
 const staleAgentReady = "# Verification report\n\n## Verdict\nREADY\n";
 const harnessNotReady = chooseVerificationReport({
-  blobs: [HARNESS_REPORT, AGENT_REPORT],
   harnessContent: "# Harness verification — turn t1\n\n- Turn: `t1`\n\n## Verdict\nNOT READY\n",
   agentContent: staleAgentReady,
 });
@@ -544,14 +543,12 @@ assert.equal(harnessNotReady.path, HARNESS_REPORT);
 assert.equal(harnessNotReady.verdict, "NOT READY", "a failing harness result must beat a stale agent READY");
 
 const harnessUnverified = chooseVerificationReport({
-  blobs: [HARNESS_REPORT, AGENT_REPORT],
   harnessContent: "## Verdict\nUNVERIFIED\n",
   agentContent: staleAgentReady,
 });
 assert.equal(harnessUnverified.verdict, "UNVERIFIED", "an unverified harness result must beat a stale agent READY");
 
 const harnessUnreadable = chooseVerificationReport({
-  blobs: [HARNESS_REPORT, AGENT_REPORT],
   harnessContent: "",
   agentContent: staleAgentReady,
 });
@@ -559,13 +556,12 @@ assert.equal(harnessUnreadable.source, "harness");
 assert.equal(harnessUnreadable.verdict, null, "an unreadable harness report must not become the agent's READY");
 
 const legacyAgentOnly = chooseVerificationReport({
-  blobs: [AGENT_REPORT],
   agentContent: "## Verdict\nREADY\n",
 });
 assert.equal(legacyAgentOnly.source, "agent");
 assert.equal(legacyAgentOnly.verdict, "READY", "legacy repos without a harness report still audit");
 
-assert.equal(chooseVerificationReport({ blobs: [] }).path, null);
+assert.equal(chooseVerificationReport({}).path, null);
 
 // The workflow must write the harness report every turn (no "if absent"
 // escape), carry the turn id, and commit even after the output gate fails.
@@ -577,10 +573,16 @@ const harnessStep = /- name: Write harness verification result \(every turn\)[\s
 assert.ok(harnessStep, "harness verification step must exist");
 assert.match(harnessStep, /VERIFICATION_HARNESS\.md/, "harness report must be a separate file");
 assert.match(harnessStep, /turn_id/, "harness report must carry the turn id");
+assert.match(harnessStep, /RUNNER_TEMP/, "harness report must not be written into the product tree");
+assert.doesNotMatch(harnessStep, /REPORT=".*github\.workspace/, "the product commit must not pick up the harness report");
 assert.match(harnessStep, /UNVERIFIED/);
 assert.match(harnessStep, /NOT READY/);
 assert.match(harnessStep, /READY/);
 assert.doesNotMatch(harnessStep, /REPORT=".*VERIFICATION_REPORT\.md"/, "the harness must not write the agent report");
+const publishStep = /- name: Publish harness report to arena-harness[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+assert.ok(publishStep, "harness report must be published to a side branch");
+assert.match(publishStep, /refs\/heads\/arena-harness/);
+assert.match(publishStep, /\[skip ci\]/, "the side-branch push must not trigger Product CI");
 const commitStep = /- name: Commit progress[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
 assert.match(commitStep, /if: \$\{\{ !cancelled\(\)/, "commit must run after a failed output gate");
 

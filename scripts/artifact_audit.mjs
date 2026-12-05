@@ -6,8 +6,9 @@
  *   - ideas: required fields, minimum lengths, no placeholders, problem !== solution
  *   - critiques: JSON with strength/weakness/suggestion, each substantive
  *   - build repos: a real run+commit, product files outside the scaffold,
- *     a test, and the harness-owned VERIFICATION_HARNESS.md verdict (legacy
- *     repos fall back to the agent's VERIFICATION_REPORT.md)
+ *     a test, and the harness-owned VERIFICATION_HARNESS.md verdict from the
+ *     arena-harness side branch (legacy repos fall back to the agent's
+ *     VERIFICATION_REPORT.md)
  *
  * Read-only by default: D1 via the Cloudflare HTTP API + public GitHub repos.
  * `--persist` writes a compact result to `event_quality` (the only write), so
@@ -465,19 +466,32 @@ export async function auditBuild(team) {
   // The harness report is authoritative whenever it exists, even if its
   // content cannot be read: falling back to the agent's report in that case is
   // exactly how a stale agent READY would outlive a failing harness result.
-  const harnessPresent = blobs.includes(HARNESS_REPORT);
-  const agentPresent = blobs.includes(AGENT_REPORT);
+  // It lives on the arena-harness side branch so it never advances the
+  // product branch's HEAD. Legacy repos may still carry a copy on the default
+  // branch; only that 404 path falls back to the default-branch copy.
   let harnessContent = null;
-  let agentContent = null;
-  if (harnessPresent) {
+  const side = await gh(`/repos/${team.repo_url}/contents/${HARNESS_REPORT}?ref=arena-harness`);
+  if (side.status === 200) {
+    harnessContent = side.json?.content
+      ? Buffer.from(side.json.content, "base64").toString("utf8")
+      : "";
+    if (!harnessContent) notes.push("harness report is empty");
+  } else if (side.status !== 404) {
+    harnessContent = "";
+    notes.push(`harness report content HTTP ${side.status}`);
+  } else if (blobs.includes(HARNESS_REPORT)) {
     const report = await gh(`/repos/${team.repo_url}/contents/${HARNESS_REPORT}`);
     if (report.status === 200 && report.json?.content) {
       harnessContent = Buffer.from(report.json.content, "base64").toString("utf8");
     } else {
       harnessContent = "";
-      notes.push(`harness report content HTTP ${report.status}`);
+      notes.push(`legacy harness report content HTTP ${report.status}`);
     }
-  } else if (agentPresent) {
+  }
+
+  const agentPresent = blobs.includes(AGENT_REPORT);
+  let agentContent = null;
+  if (harnessContent === null && agentPresent) {
     const report = await gh(`/repos/${team.repo_url}/contents/${AGENT_REPORT}`);
     if (report.status === 200 && report.json?.content) {
       agentContent = Buffer.from(report.json.content, "base64").toString("utf8");
@@ -486,7 +500,7 @@ export async function auditBuild(team) {
       notes.push(`agent report content HTTP ${report.status}`);
     }
   }
-  const chosen = chooseVerificationReport({ blobs, harnessContent, agentContent });
+  const chosen = chooseVerificationReport({ harnessContent, agentContent });
   checks.has_verification_report = !!chosen.path;
   checks.report_has_verdict = !!chosen.verdict;
   verdict = chosen.verdict;
