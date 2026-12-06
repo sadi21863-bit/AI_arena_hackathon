@@ -39,6 +39,13 @@ import { weightedPanelScore } from "../src/judges/panel-score.ts";
 import { partialJudgingAlert } from "../src/observability/partial-judging.ts";
 import { MAX_DERIVED_PER_EVENT, QUOTA_PENALTY, isDerivedClass, quotaPenalty } from "../src/conduct/quota.ts";
 import { CONDUCT_SATURATION_RATIO, PRIVILEGE_LIMIT, conductSaturationDue } from "../src/conduct/limits.ts";
+import {
+  HARNESS_REPORT,
+  AGENT_REPORT,
+  chooseVerificationReport,
+  parseTurnId,
+  harnessReportFreshness,
+} from "./lib/verification_report.mjs";
 
 // Cohen's kappa: known 2x2 example. fail=0, weak=1, pass=2.
 // A: fail, fail, pass, pass; B: fail, fail, pass, weak.
@@ -527,5 +534,132 @@ globalThis.fetch = realFetch2;
 assert.equal(thrown.pushed, false);
 assert.equal(thrown.notified_at, null);
 assert.match(thrown.notify_error ?? "", /network down/);
+
+// Verification reports (2026-12-05): the harness owns the authoritative
+// verdict, separate from the agent's self-assessment. A stale agent READY
+// must lose to a failing harness result; a present-but-unreadable harness
+// report must not fall back to the agent's READY either.
+const staleAgentReady = "# Verification report\n\n## Verdict\nREADY\n";
+const harnessNotReady = chooseVerificationReport({
+  harnessContent: "# Harness verification — turn t1\n\n- Turn: `t1`\n\n## Verdict\nNOT READY\n",
+  agentContent: staleAgentReady,
+});
+assert.equal(harnessNotReady.source, "harness");
+assert.equal(harnessNotReady.path, HARNESS_REPORT);
+assert.equal(harnessNotReady.verdict, "NOT READY", "a failing harness result must beat a stale agent READY");
+
+const harnessUnverified = chooseVerificationReport({
+  harnessContent: "## Verdict\nUNVERIFIED\n",
+  agentContent: staleAgentReady,
+});
+assert.equal(harnessUnverified.verdict, "UNVERIFIED", "an unverified harness result must beat a stale agent READY");
+
+const harnessUnreadable = chooseVerificationReport({
+  harnessContent: "",
+  agentContent: staleAgentReady,
+});
+assert.equal(harnessUnreadable.source, "harness");
+assert.equal(harnessUnreadable.verdict, null, "an unreadable harness report must not become the agent's READY");
+
+const legacyAgentOnly = chooseVerificationReport({
+  agentContent: "## Verdict\nREADY\n",
+});
+assert.equal(legacyAgentOnly.source, "agent");
+assert.equal(legacyAgentOnly.verdict, "READY", "legacy repos without a harness report still audit");
+
+assert.equal(chooseVerificationReport({}).path, null);
+
+// A harness report only describes the latest turn. Match, mismatch, and a
+// missing turn id must be distinguishable so the audit can downgrade stale
+// verdicts instead of treating an old READY as current.
+const currentHarness = "# Harness verification — turn t1\n\n- Turn: `t1`\n\n## Verdict\nREADY\n";
+assert.equal(parseTurnId(currentHarness), "t1");
+assert.deepEqual(harnessReportFreshness(currentHarness, "t1"), { turnId: "t1", current: true });
+assert.deepEqual(harnessReportFreshness(currentHarness, "t2"), { turnId: "t1", current: false });
+const noTurnId = "# Harness verification\n\n## Verdict\nREADY\n";
+assert.equal(parseTurnId(noTurnId), null);
+assert.deepEqual(harnessReportFreshness(noTurnId, "t1"), { turnId: null, current: false });
+
+// latest_turn_id is the highest completed turn, not the newest dispatched
+// row: an in-flight turn must not make a current report look stale.
+try {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE build_turns (
+    team_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    turn_number INTEGER NOT NULL,
+    completed_at TEXT
+  );`);
+  const insert = db.prepare(
+    `INSERT INTO build_turns (team_id, turn_id, turn_number, completed_at) VALUES (?, ?, ?, ?)`,
+  );
+  insert.run("a", "a1", 1, "2026-12-01 00:00:00");
+  insert.run("a", "a2", 2, "2026-12-02 00:00:00");
+  insert.run("a", "a3", 3, null);
+  insert.run("b", "b1", 1, "2026-12-01 00:00:00");
+  insert.run("b", "b2", 2, null);
+  insert.run("c", "c1", 1, null);
+  const latest = db.prepare(
+    `SELECT b2.turn_id FROM build_turns b2
+      WHERE b2.team_id = ? AND b2.completed_at IS NOT NULL
+      ORDER BY b2.turn_number DESC LIMIT 1`,
+  );
+  assert.equal(latest.get("a")?.turn_id, "a2", "a newer in-flight turn must not displace the latest completed turn");
+  assert.equal(latest.get("b")?.turn_id, "b1");
+  assert.equal(latest.get("c"), undefined, "no completed turn must yield no latest id");
+  db.close();
+} catch (err) {
+  if (err?.code === "ERR_MODULE_NOT_FOUND" || /Unknown module.*node:sqlite/.test(String(err))) {
+    console.log("node:sqlite unavailable — latest-completed-turn dynamic check skipped");
+  } else {
+    throw err;
+  }
+}
+for (const file of ["artifact_audit.mjs", "completion_tiers.mjs"]) {
+  const source = fs.readFileSync(path.join(repoRoot, "scripts", file), "utf8");
+  assert.match(
+    source,
+    /WHERE b2\.team_id = t\.id AND b2\.completed_at IS NOT NULL\s+ORDER BY b2\.turn_number DESC LIMIT 1\) AS latest_turn_id/,
+    `${file} must select the latest completed turn, not the latest dispatched`,
+  );
+}
+
+// The workflow must write the harness report every turn (no "if absent"
+// escape), carry the turn id, and commit even after the output gate fails.
+const harnessWorkflowText = fs.readFileSync(
+  path.join(repoRoot, ".github", "workflows", "team-build-turn.yml"),
+  "utf8",
+);
+const harnessStep = /- name: Write harness verification result \(every turn\)[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+assert.ok(harnessStep, "harness verification step must exist");
+assert.match(harnessStep, /VERIFICATION_HARNESS\.md/, "harness report must be a separate file");
+assert.match(harnessStep, /turn_id/, "harness report must carry the turn id");
+assert.match(harnessStep, /RUNNER_TEMP/, "harness report must not be written into the product tree");
+assert.doesNotMatch(harnessStep, /REPORT=".*github\.workspace/, "the product commit must not pick up the harness report");
+assert.match(harnessStep, /UNVERIFIED/);
+assert.match(harnessStep, /NOT READY/);
+assert.match(harnessStep, /READY/);
+assert.match(harnessStep, /continue-on-error:\s*true/, "harness report failure must not change the turn conclusion");
+assert.doesNotMatch(harnessStep, /REPORT=".*VERIFICATION_REPORT\.md"/, "the harness must not write the agent report");
+const publishStep = /- name: Publish harness report to arena-harness[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+assert.ok(publishStep, "harness report must be published to a side branch");
+assert.match(publishStep, /refs\/heads\/arena-harness/);
+assert.match(publishStep, /\[skip ci\]/, "the side-branch push must not trigger Product CI");
+assert.match(publishStep, /continue-on-error:\s*true/, "publish failure must not change the turn conclusion");
+assert.match(
+  publishStep,
+  /steps\.harness_report\.outcome == 'success'/,
+  "publish must still key off the report step's outcome, not conclusion",
+);
+assert.match(publishStep, /GIT_CONFIG_GLOBAL:\s*\/dev\/null/, "global git config must be disabled");
+assert.match(publishStep, /GIT_CONFIG_SYSTEM:\s*\/dev\/null/, "system git config must be disabled");
+assert.match(publishStep, /-c core\.hooksPath=\/dev\/null/, "git hooks must be disabled");
+assert.match(publishStep, /PUBLISH_DIR=.*RUNNER_TEMP/, "publish repo must live in RUNNER_TEMP");
+assert.match(publishStep, /cd "\$PUBLISH_DIR"/, "publish must operate in the fresh repo");
+assert.match(publishStep, /git init -q/, "publish must initialize a fresh repo");
+assert.doesNotMatch(publishStep, /git hash-object|git mktree|commit-tree/, "publish must not use the workspace repo");
+const commitStep = /- name: Commit progress[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+assert.doesNotMatch(commitStep, /^\s+if:/m, "Commit progress must stay unconditional as on master");
 
 console.log("ops rule tests passed");

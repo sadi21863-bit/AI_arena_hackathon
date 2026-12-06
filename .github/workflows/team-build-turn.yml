@@ -1027,20 +1027,19 @@ jobs:
           echo "verify_ran=true" >> "$GITHUB_OUTPUT"
           exit 0
 
-      - name: Write harness verification report if absent
-        # A quota kill is the expected free-tier handoff, but it can land after
-        # the work is committed and before the agent writes its
-        # VERIFICATION_REPORT.md. The artifact audit treats a missing report as
-        # a contract failure, so record the actual Phase B result here. Never
-        # overwrite an agent-authored report: that one is the agent's own
-        # self-assessment, not the harness's.
+      - name: Write harness verification result (every turn)
+        id: harness_report
+        # Harness-owned, separate from the agent's VERIFICATION_REPORT.md, and
+        # rewritten every turn. Written even when Phase B was skipped, so an
+        # UNVERIFIED turn is committed instead of leaving an old READY behind.
+        # It lands in RUNNER_TEMP, not the workspace: the publish step below
+        # commits it to a side branch so it never advances the product
+        # branch's HEAD (which is a progress signal).
         if: ${{ !cancelled() }}
+        continue-on-error: true
         run: |
-          REPORT="${{ github.workspace }}/VERIFICATION_REPORT.md"
-          if [ -f "$REPORT" ]; then
-            echo "agent-authored VERIFICATION_REPORT.md present — leaving it untouched"
-            exit 0
-          fi
+          TURN_ID="${{ github.event.inputs.turn_id || github.event.client_payload.turn_id }}"
+          REPORT="${RUNNER_TEMP}/VERIFICATION_HARNESS.md"
           if [ "${{ steps.verify.outputs.verify_ran }}" != "true" ]; then
             VERDICT="UNVERIFIED"
             RESULT="NOT RUN"
@@ -1058,18 +1057,20 @@ jobs:
             DETAIL="Phase B locked-down verification passed this turn (network=none)."
           fi
           {
-            echo "# Verification report — turn ${{ github.event.inputs.turn_id || github.event.client_payload.turn_id }} (harness-generated)"
+            echo "# Harness verification — turn $TURN_ID"
             echo
-            echo "| Phase | Command | Result | Exit |"
-            echo "|---|---|---|---|"
-            echo "| Build + typecheck + tests | Phase B locked-down verification (see job log) | $RESULT | $EXIT |"
+            echo "- Turn: \`$TURN_ID\`"
+            echo "- Harness verdict: **$VERDICT**"
+            echo "- Phase B result: $RESULT (exit $EXIT)"
             echo
             echo "## Verdict"
             echo "$VERDICT"
             echo
-            echo "$DETAIL The agent did not write a report before the turn ended; this file records the actual harness verification result."
+            echo "$DETAIL"
+            echo
+            echo "This file is harness-owned and rewritten every turn. It is not the agent's self-assessment; see VERIFICATION_REPORT.md for that."
           } > "$REPORT"
-          echo "wrote harness VERIFICATION_REPORT.md with Verdict: $VERDICT"
+          echo "wrote harness VERIFICATION_HARNESS.md for $TURN_ID with Verdict: $VERDICT"
 
       - name: Commit progress
         # The push uses a credential that carries the `workflows` OAuth scope:
@@ -1176,6 +1177,48 @@ jobs:
           else
             git push
           fi
+
+      - name: Publish harness report to arena-harness
+        # Progress signals (scheduler same-SHA, D1 head_sha, the office diff
+        # links) all read the product branch's HEAD. Publishing a harness-only
+        # commit there would make a no-output turn look like progress, so the
+        # report goes to a single-commit side branch instead. `[skip ci]` keeps
+        # the team's own Product CI from running on this non-product branch.
+        #
+        # Security: the agent's workspace repo may contain planted hooks,
+        # aliases, or config. Publish from a fresh repo in RUNNER_TEMP with
+        # global/system config and hooks disabled; never touch the workspace
+        # .git.
+        if: ${{ !cancelled() && steps.harness_report.outcome == 'success' && steps.turnstart.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          ARENA_PUSH_TOKEN: ${{ secrets.ARENA_PUSH_TOKEN }}
+          SIDE_BRANCH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_SYSTEM: /dev/null
+        run: |
+          set -euo pipefail
+          TURN_ID="${{ github.event.inputs.turn_id || github.event.client_payload.turn_id }}"
+          PUBLISH_DIR="${RUNNER_TEMP}/arena-harness-publish"
+          rm -rf "$PUBLISH_DIR"
+          mkdir -p "$PUBLISH_DIR"
+          cp "${RUNNER_TEMP}/VERIFICATION_HARNESS.md" "$PUBLISH_DIR/VERIFICATION_HARNESS.md"
+          cd "$PUBLISH_DIR"
+          git init -q
+          git add VERIFICATION_HARNESS.md
+          git -c core.hooksPath=/dev/null \
+            -c user.name="arena-bot[${{ github.event.inputs.team || github.event.client_payload.team }}]" \
+            -c user.email="arena-bot@users.noreply.github.com" \
+            commit -m "Harness verification $TURN_ID [skip ci]"
+          if [ -n "$ARENA_PUSH_TOKEN" ]; then
+            TOKEN="$ARENA_PUSH_TOKEN"
+          else
+            TOKEN="$SIDE_BRANCH_TOKEN"
+          fi
+          git -c core.hooksPath=/dev/null push --force \
+            "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" \
+            HEAD:refs/heads/arena-harness
+          rm -rf "$PUBLISH_DIR"
 
       - name: Upload turn log as artifact
         if: always()

@@ -16,7 +16,7 @@ human-scored set before any automated use.
 | Architecture | Structure, separation of concerns, obvious dead scaffolding, hard-coded secrets | reviewer + human sample | no unresolved blocker |
 | Usability | A fresh reader follows only the README to install and run in a clean container | harness | fresh-clone run succeeds |
 | Test quality | Assertion count; a deliberate one-function break makes at least one test fail (mutation-lite spot check on 1–2 functions) | harness | assertions present; at least one mutation caught |
-| Independent verification | `VERIFICATION_REPORT.md` verdict matches what the harness actually measured | harness vs agent report | no contradiction |
+| Independent verification | Harness-owned `VERIFICATION_HARNESS.md` (on the `arena-harness` branch) verdict matches what Phase B actually measured; the agent's `VERIFICATION_REPORT.md` is a separate self-assessment | harness vs agent report | no contradiction |
 
 ## Calibration protocol
 
