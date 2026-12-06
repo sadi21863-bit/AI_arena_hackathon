@@ -725,7 +725,7 @@ async function main() {
          SUM(CASE WHEN b.conclusion = 'success' THEN 1 ELSE 0 END) AS successful_turns,
          SUM(CASE WHEN b.conclusion = 'failure' THEN 1 ELSE 0 END) AS failed_turns,
          (SELECT b2.turn_id FROM build_turns b2
-           WHERE b2.team_id = t.id
+           WHERE b2.team_id = t.id AND b2.completed_at IS NOT NULL
            ORDER BY b2.turn_number DESC LIMIT 1) AS latest_turn_id,
          EXISTS (SELECT 1 FROM ops_alerts a
                  WHERE a.kind = 'quota_hold' AND a.event_id = t.event_id

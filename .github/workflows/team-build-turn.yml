@@ -1036,6 +1036,7 @@ jobs:
         # commits it to a side branch so it never advances the product
         # branch's HEAD (which is a progress signal).
         if: ${{ !cancelled() }}
+        continue-on-error: true
         run: |
           TURN_ID="${{ github.event.inputs.turn_id || github.event.client_payload.turn_id }}"
           REPORT="${RUNNER_TEMP}/VERIFICATION_HARNESS.md"
@@ -1189,6 +1190,7 @@ jobs:
         # global/system config and hooks disabled; never touch the workspace
         # .git.
         if: ${{ !cancelled() && steps.harness_report.outcome == 'success' && steps.turnstart.outcome == 'success' }}
+        continue-on-error: true
         env:
           ARENA_PUSH_TOKEN: ${{ secrets.ARENA_PUSH_TOKEN }}
           SIDE_BRANCH_TOKEN: ${{ github.token }}

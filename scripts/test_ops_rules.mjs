@@ -580,6 +580,51 @@ const noTurnId = "# Harness verification\n\n## Verdict\nREADY\n";
 assert.equal(parseTurnId(noTurnId), null);
 assert.deepEqual(harnessReportFreshness(noTurnId, "t1"), { turnId: null, current: false });
 
+// latest_turn_id is the highest completed turn, not the newest dispatched
+// row: an in-flight turn must not make a current report look stale.
+try {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE build_turns (
+    team_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    turn_number INTEGER NOT NULL,
+    completed_at TEXT
+  );`);
+  const insert = db.prepare(
+    `INSERT INTO build_turns (team_id, turn_id, turn_number, completed_at) VALUES (?, ?, ?, ?)`,
+  );
+  insert.run("a", "a1", 1, "2026-12-01 00:00:00");
+  insert.run("a", "a2", 2, "2026-12-02 00:00:00");
+  insert.run("a", "a3", 3, null);
+  insert.run("b", "b1", 1, "2026-12-01 00:00:00");
+  insert.run("b", "b2", 2, null);
+  insert.run("c", "c1", 1, null);
+  const latest = db.prepare(
+    `SELECT b2.turn_id FROM build_turns b2
+      WHERE b2.team_id = ? AND b2.completed_at IS NOT NULL
+      ORDER BY b2.turn_number DESC LIMIT 1`,
+  );
+  assert.equal(latest.get("a")?.turn_id, "a2", "a newer in-flight turn must not displace the latest completed turn");
+  assert.equal(latest.get("b")?.turn_id, "b1");
+  assert.equal(latest.get("c"), undefined, "no completed turn must yield no latest id");
+  db.close();
+} catch (err) {
+  if (err?.code === "ERR_MODULE_NOT_FOUND" || /Unknown module.*node:sqlite/.test(String(err))) {
+    console.log("node:sqlite unavailable — latest-completed-turn dynamic check skipped");
+  } else {
+    throw err;
+  }
+}
+for (const file of ["artifact_audit.mjs", "completion_tiers.mjs"]) {
+  const source = fs.readFileSync(path.join(repoRoot, "scripts", file), "utf8");
+  assert.match(
+    source,
+    /WHERE b2\.team_id = t\.id AND b2\.completed_at IS NOT NULL\s+ORDER BY b2\.turn_number DESC LIMIT 1\) AS latest_turn_id/,
+    `${file} must select the latest completed turn, not the latest dispatched`,
+  );
+}
+
 // The workflow must write the harness report every turn (no "if absent"
 // escape), carry the turn id, and commit even after the output gate fails.
 const harnessWorkflowText = fs.readFileSync(
@@ -595,11 +640,18 @@ assert.doesNotMatch(harnessStep, /REPORT=".*github\.workspace/, "the product com
 assert.match(harnessStep, /UNVERIFIED/);
 assert.match(harnessStep, /NOT READY/);
 assert.match(harnessStep, /READY/);
+assert.match(harnessStep, /continue-on-error:\s*true/, "harness report failure must not change the turn conclusion");
 assert.doesNotMatch(harnessStep, /REPORT=".*VERIFICATION_REPORT\.md"/, "the harness must not write the agent report");
 const publishStep = /- name: Publish harness report to arena-harness[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
 assert.ok(publishStep, "harness report must be published to a side branch");
 assert.match(publishStep, /refs\/heads\/arena-harness/);
 assert.match(publishStep, /\[skip ci\]/, "the side-branch push must not trigger Product CI");
+assert.match(publishStep, /continue-on-error:\s*true/, "publish failure must not change the turn conclusion");
+assert.match(
+  publishStep,
+  /steps\.harness_report\.outcome == 'success'/,
+  "publish must still key off the report step's outcome, not conclusion",
+);
 assert.match(publishStep, /GIT_CONFIG_GLOBAL:\s*\/dev\/null/, "global git config must be disabled");
 assert.match(publishStep, /GIT_CONFIG_SYSTEM:\s*\/dev\/null/, "system git config must be disabled");
 assert.match(publishStep, /-c core\.hooksPath=\/dev\/null/, "git hooks must be disabled");
