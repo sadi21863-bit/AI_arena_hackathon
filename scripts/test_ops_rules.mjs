@@ -626,11 +626,24 @@ for (const file of ["artifact_audit.mjs", "completion_tiers.mjs"]) {
 }
 
 // The workflow must write the harness report every turn (no "if absent"
-// escape), carry the turn id, and commit even after the output gate fails.
+// escape), carry the turn id, verify committed HEAD even when the output gate
+// fails, and never publish after Commit progress failed to land work.
 const harnessWorkflowText = fs.readFileSync(
   path.join(repoRoot, ".github", "workflows", "team-build-turn.yml"),
   "utf8",
 );
+const outputGateStep = /- name: Enforce real build output[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+assert.ok(outputGateStep, "output gate step must exist");
+assert.match(outputGateStep, /id: output_gate/, "Phase B needs the output gate outcome");
+assert.match(outputGateStep, /Build turn produced no file changes and no commits/);
+assert.doesNotMatch(outputGateStep, /continue-on-error:\s*true/, "the output gate must still fail a no-output turn");
+const afterGateFailure = /if: \$\{\{ !cancelled\(\) && \(success\(\) \|\| steps\.output_gate\.outcome == 'failure'\) \}\}/;
+const phaseBInstallStep = /- name: Phase B[^\n]*install dependencies[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+const phaseBVerifyStep = /- name: Phase B[^\n]*locked-down verification[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+assert.match(phaseBInstallStep, afterGateFailure, "Phase B install must run after a failed output gate");
+assert.match(phaseBVerifyStep, afterGateFailure, "Phase B verification must run after a failed output gate");
+assert.match(phaseBInstallStep, /set \+e/, "Phase B install must remain fail-open");
+assert.match(phaseBVerifyStep, /set \+e/, "Phase B verification must remain fail-open");
 const harnessStep = /- name: Write harness verification result \(every turn\)[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
 assert.ok(harnessStep, "harness verification step must exist");
 assert.match(harnessStep, /VERIFICATION_HARNESS\.md/, "harness report must be a separate file");
@@ -652,6 +665,11 @@ assert.match(
   /steps\.harness_report\.outcome == 'success'/,
   "publish must still key off the report step's outcome, not conclusion",
 );
+assert.match(
+  publishStep,
+  /steps\.commit\.outcome == 'success' \|\| steps\.commit\.outcome == 'skipped'/,
+  "publish must not run when Commit progress failed to land work",
+);
 assert.match(publishStep, /GIT_CONFIG_GLOBAL:\s*\/dev\/null/, "global git config must be disabled");
 assert.match(publishStep, /GIT_CONFIG_SYSTEM:\s*\/dev\/null/, "system git config must be disabled");
 assert.match(publishStep, /-c core\.hooksPath=\/dev\/null/, "git hooks must be disabled");
@@ -660,6 +678,7 @@ assert.match(publishStep, /cd "\$PUBLISH_DIR"/, "publish must operate in the fre
 assert.match(publishStep, /git init -q/, "publish must initialize a fresh repo");
 assert.doesNotMatch(publishStep, /git hash-object|git mktree|commit-tree/, "publish must not use the workspace repo");
 const commitStep = /- name: Commit progress[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
+assert.match(commitStep, /id: commit/, "publish needs the Commit progress outcome");
 assert.doesNotMatch(commitStep, /^\s+if:/m, "Commit progress must stay unconditional as on master");
 
 console.log("ops rule tests passed");
