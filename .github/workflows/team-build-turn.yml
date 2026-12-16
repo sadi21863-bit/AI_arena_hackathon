@@ -643,14 +643,18 @@ jobs:
             opencode-turn.log opencode-turn.err.log 2>/dev/null || true
 
       - name: Enforce real build output
+        id: output_gate
         # Found live (see docs/INVESTIGATION_2026-07-28.md P0-0a / NEW-1): a
         # build turn can emit a text essay, invoke zero tools, write zero
         # files, and still exit 0 — `opencode run` succeeding only means the
         # CLI didn't crash, not that any work happened. This was the actual
         # gap behind build_pipeline's gate passing while both closed-beta
-        # team repos ended up with no product code. Fail here, before Phase B
-        # or the commit step, so a no-op turn is reported as a failure
-        # instead of a silent success.
+        # team repos ended up with no product code. Fail here, before the
+        # commit step, so a no-op turn is reported as a failure instead of a
+        # silent success. Phase B below is explicitly allowed to run after
+        # this failure so the committed HEAD still gets a real verdict;
+        # Commit progress stays skipped (default success()), so the product
+        # branch does not move on a no-output turn.
         run: |
           START_HEAD="${{ steps.turnstart.outputs.head }}"
           NOW_HEAD=$(git rev-parse HEAD)
@@ -734,6 +738,11 @@ jobs:
         # step (via INSTALL_EXIT_CODE) and the final "Report verification
         # failure" step, so the turn records as 'failure' (executed, judged),
         # never as lost work.
+        #
+        # Also runs after a failed output gate: a killed no-output turn still
+        # has the committed HEAD from earlier turns, and Phase B costs no model
+        # quota. Commit progress remains skipped after that gate failure.
+        if: ${{ !cancelled() && (success() || steps.output_gate.outcome == 'failure') }}
         id: install
         run: |
           set +e
@@ -844,6 +853,12 @@ jobs:
         # executed-and-failed (status 'completed', conclusion 'failure') —
         # counted, judged, and the team moves on; never 'cancelled', which
         # would misread the outcome and wedge the team.
+        #
+        # Runs after a failed output gate too so a killed/no-output turn still
+        # verifies committed HEAD. The output gate has already failed the turn;
+        # this step exits 0 after recording its result, so it cannot turn a
+        # failure into success. Commit progress stays skipped.
+        if: ${{ !cancelled() && (success() || steps.output_gate.outcome == 'failure') }}
         id: verify
         run: |
           set +e
@@ -1073,6 +1088,7 @@ jobs:
           echo "wrote harness VERIFICATION_HARNESS.md for $TURN_ID with Verdict: $VERDICT"
 
       - name: Commit progress
+        id: commit
         # The push uses a credential that carries the `workflows` OAuth scope:
         # GITHUB_TOKEN can never carry that scope (`workflows` is a
         # PAT/GitHub-App scope, not a GITHUB_TOKEN permission, so
@@ -1189,7 +1205,11 @@ jobs:
         # aliases, or config. Publish from a fresh repo in RUNNER_TEMP with
         # global/system config and hooks disabled; never touch the workspace
         # .git.
-        if: ${{ !cancelled() && steps.harness_report.outcome == 'success' && steps.turnstart.outcome == 'success' }}
+        #
+        # Never publish after a failed Commit progress: that work did not land.
+        # `skipped` is the failed-output-gate/no-output path, where Phase B
+        # verified committed HEAD and the turn still fails at the gate.
+        if: ${{ !cancelled() && steps.harness_report.outcome == 'success' && steps.turnstart.outcome == 'success' && (steps.commit.outcome == 'success' || steps.commit.outcome == 'skipped') }}
         continue-on-error: true
         env:
           ARENA_PUSH_TOKEN: ${{ secrets.ARENA_PUSH_TOKEN }}
