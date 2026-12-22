@@ -42,14 +42,17 @@ export const TASK_MODELS: Record<TaskType, { groq?: string; workers_ai?: string 
   test: { groq: "openai/gpt-oss-20b", workers_ai: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
   research: { groq: "openai/gpt-oss-20b", workers_ai: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
   design: { groq: "openai/gpt-oss-20b", workers_ai: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
-  code_generation: { groq: "openai/gpt-oss-20b", workers_ai: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" },
+  // 2026-12-22: code-generation Workers AI fallback moved off the retired
+  // DeepSeek model to a live coder model (verified in the live catalog and a
+  // short live function-generation call).
+  code_generation: { groq: "openai/gpt-oss-20b", workers_ai: "@cf/qwen/qwen2.5-coder-32b-instruct" },
   // judging deliberately does NOT share a model family with architecture
   // (both used to be gpt-oss-120b / llama-3.3-70b-instruct-fp8-fast on both
   // tiers) — self-preference bias is a documented effect where an LLM judge
   // scores its own model family's outputs higher on otherwise-equivalent
   // content, and this system's entire output is a ranking. Found live
-  // (2026-07-22, first calibration run) that deepseek-r1-distill-qwen-32b's
-  // <think> reasoning burned through the token budget without reaching the
+  // (2026-07-22, first calibration run) that a previous Workers AI judging
+  // fallback's hidden reasoning burned through the token budget without reaching the
   // visible JSON answer — re-verified live 2026-07-28
   // (docs/INVESTIGATION_2026-07-28.md P0-1) that the actual cause was
   // tryWorkersAI never passing max_tokens at all (see below), capping every
@@ -63,12 +66,18 @@ export const TASK_MODELS: Record<TaskType, { groq?: string; workers_ai?: string 
   // 2026-09-16: qwen3.6-27b itself verified DEAD live (model_not_found on a
   // real call; absent from GET /models catalog of 13 ids) — today's
   // provider_usage_log proves it: 21 judging calls fell through to Workers
-  // AI deepseek burning 4768 neurons. Moved to qwen/qwen3.8-27b (present in
+  // AI and burned 4768 neurons. Moved Groq to qwen/qwen3.8-27b (present in
   // catalog, returns valid {"score": N} JSON with reasoning_effort:"none"
   // verified live). Still a different family from gpt-oss, so the
   // anti-self-preference design holds. qwen3.8 is current-best, not
   // permanent — re-check console.groq.com/docs/models before trusting it.
-  judging: { groq: "qwen/qwen3.8-27b", workers_ai: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" },
+  // 2026-12-22: the former Workers AI judging fallback was retired on
+  // 2026-11-20. Replaced with @cf/qwen/qwen3.8-27b (same family as Groq's
+  // judging model, still distinct from architecture's gpt-oss-120b). Live
+  // test with max_tokens=700 returned valid {"score": 5} JSON; the Workers
+  // AI response is OpenAI-shaped (choices[0].message.content), so
+  // workersAIText below accepts both that and the legacy response field.
+  judging: { groq: "qwen/qwen3.8-27b", workers_ai: "@cf/qwen/qwen3.8-27b" },
   architecture: { groq: "openai/gpt-oss-120b", workers_ai: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
   // No groq candidate, deliberately: spec §14 Tribunal reflection is
   // "non-time-critical," so it always routes straight to the cheaper
@@ -101,6 +110,11 @@ export const DAILY_CAPS: Record<string, number> = {
   // blocking well before the real account-side limit, not because of it.
   // 9500 keeps a real safety margin below the actual published ceiling
   // instead of an arbitrary one below an arbitrary one.
+  // 2026-12-22: the Workers AI pool is shared across models (no per-model
+  // entries). Live calls measured ~63.0 neurons for a judging
+  // @cf/qwen/qwen3.8-27b call (max_tokens 700) and ~8.6 neurons for a short
+  // @cf/qwen/qwen2.5-coder-32b-instruct call, both within this shared pool;
+  // the 9500 cap stays unchanged.
   "workers_ai": 9500,
 };
 
@@ -186,6 +200,18 @@ async function tryGroq(env: Env, model: string, req: InferenceRequest): Promise<
   return typeof content === "string" ? content : null;
 }
 
+/**
+ * Extract visible text from a Workers AI result. Legacy models return
+ * `{ response: string }`; @cf/qwen/qwen3.8-27b returns OpenAI-compatible
+ * `{ choices: [{ message: { content: string, reasoning?: string } }] }`.
+ * Never use `reasoning` as the answer.
+ */
+export function workersAIText(result: any): string | null {
+  if (typeof result?.response === "string") return result.response;
+  const content = result?.choices?.[0]?.message?.content;
+  return typeof content === "string" ? content : null;
+}
+
 async function tryWorkersAI(env: Env, model: string, req: InferenceRequest): Promise<string | null> {
   const used = await unitsUsedToday(env, "workers_ai");
   if (used >= DAILY_CAPS["workers_ai"]) return null;
@@ -215,8 +241,11 @@ async function tryWorkersAI(env: Env, model: string, req: InferenceRequest): Pro
   // against DAILY_CAPS — units_used is INTEGER, the raw value isn't.
   const neurons = Math.ceil(result?.usage?.neurons ?? 300); // fallback only if the field is ever absent
   await recordUsage(env, "workers_ai", model, req.task_type, neurons);
-  // typeof-check — same reasoning as tryGroq's content validation above.
-  return typeof result?.response === "string" ? result.response : null;
+  // Visible-text typeof check, same reasoning as tryGroq's content
+  // validation above. Accept both the legacy `response` field and the
+  // OpenAI-compatible choices[0].message.content shape; never use the
+  // hidden `reasoning` field as the answer.
+  return workersAIText(result);
 }
 
 /**
