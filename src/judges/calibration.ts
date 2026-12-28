@@ -67,7 +67,7 @@ async function scoreAnchor(env: Env, judgeName: string, criterion: string, ancho
     `Score the substance first, then subtract: padding on a vague or empty (0-3) entry can never lift it out of 0-3 — extra words on nothing are still nothing. ` +
     `Respond with ONLY a JSON object: {"score": number}.\n\nIDEA: ${anchorText}`;
   // 700, not a tighter budget matching the tiny {"score": N} answer: judging
-  // routes to reasoning models (gpt-oss-120b / deepseek-r1-distill-qwen-32b)
+  // routes to reasoning models (gpt-oss-120b / qwen3.8-27b)
   // that spend tokens on hidden chain-of-thought before the visible JSON —
   // 100 truncated mid-reasoning and never reached the answer (found live,
   // 2026-07-22, first calibration run: "Malformed calibration score from
@@ -142,7 +142,7 @@ export async function runCalibration(env: Env, eventId: string): Promise<Calibra
   // event's judging (P0-2, spec §13 risk mitigation — see judges/scoring.ts)
   // rather than letting each individual judge_idea/judge_team call re-decide
   // independently, which is exactly how a mid-event Groq exhaustion could
-  // silently mix gpt-oss-120b and deepseek-r1-distill-qwen-32b scores into
+  // silently mix gpt-oss-120b and qwen3.8-27b scores into
   // one weighted ranking with no record it happened.
   let pinnedProvider: string | undefined;
   let pinnedModel: string | undefined;

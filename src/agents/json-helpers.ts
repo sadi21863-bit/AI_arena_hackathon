@@ -18,7 +18,7 @@ export function extractJson<T = unknown>(text: string): T | null {
 
   // Strip reasoning-model <think>...</think> blocks first (ideaconnect
   // precedent — router.ts's judging/architecture task types route to
-  // gpt-oss-120b/deepseek-r1-distill-qwen-32b, both reasoning models that
+  // gpt-oss-120b/qwen3.8-27b, both reasoning models that
   // can emit a "{" inside their visible chain-of-thought prose before the
   // real answer; without this, the brace-matching below can lock onto that
   // stray brace instead of the actual JSON object).

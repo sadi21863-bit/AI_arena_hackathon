@@ -38,7 +38,7 @@ async function scoreOne(
 
   // 700, matching calibration.ts's fix and executor.ts callAgent's proven
   // budget for this same reasoning-model task type (judging routes to
-  // gpt-oss-120b / deepseek-r1-distill-qwen-32b) — see calibration.ts for
+  // gpt-oss-120b / qwen3.8-27b) — see calibration.ts for
   // what a too-tight budget actually does (truncates mid-reasoning, never
   // reaches the visible answer).
   //

@@ -39,6 +39,7 @@ import { weightedPanelScore } from "../src/judges/panel-score.ts";
 import { partialJudgingAlert } from "../src/observability/partial-judging.ts";
 import { MAX_DERIVED_PER_EVENT, QUOTA_PENALTY, isDerivedClass, quotaPenalty } from "../src/conduct/quota.ts";
 import { CONDUCT_SATURATION_RATIO, PRIVILEGE_LIMIT, conductSaturationDue } from "../src/conduct/limits.ts";
+import { TASK_MODELS, DAILY_CAPS, workersAIText } from "../src/router.ts";
 import {
   HARNESS_REPORT,
   AGENT_REPORT,
@@ -680,5 +681,40 @@ assert.doesNotMatch(publishStep, /git hash-object|git mktree|commit-tree/, "publ
 const commitStep = /- name: Commit progress[\s\S]*?(?=\n      - name:)/.exec(harnessWorkflowText)?.[0] ?? "";
 assert.match(commitStep, /id: commit/, "publish needs the Commit progress outcome");
 assert.doesNotMatch(commitStep, /^\s+if:/m, "Commit progress must stay unconditional as on master");
+
+// Workers AI fallback models (2026-12-22): the retired DeepSeek fallback is
+// gone and both live replacements are pinned; response extraction accepts
+// both the legacy `response` field and the OpenAI-compatible choices shape.
+assert.equal(TASK_MODELS.judging.workers_ai, "@cf/qwen/qwen3.8-27b");
+assert.equal(TASK_MODELS.code_generation.workers_ai, "@cf/qwen/qwen2.5-coder-32b-instruct");
+assert.equal(TASK_MODELS.judging.groq, "qwen/qwen3.8-27b");
+assert.equal(DAILY_CAPS["workers_ai"], 9500);
+assert.equal(workersAIText({ response: "legacy text" }), "legacy text");
+assert.equal(
+  workersAIText({ choices: [{ message: { content: '{"score": 5}' } }] }),
+  '{"score": 5}',
+  "OpenAI-shaped Workers AI content must be extracted",
+);
+assert.equal(
+  workersAIText({ choices: [{ message: { content: null, reasoning: "hidden chain" } }] }),
+  null,
+  "hidden reasoning must never be used as the visible answer",
+);
+const srcDir = path.join(repoRoot, "src");
+const srcFiles = [];
+(function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(entryPath);
+    else srcFiles.push(entryPath);
+  }
+})(srcDir);
+assert.ok(srcFiles.length > 0, "src files must be found");
+for (const file of srcFiles) {
+  assert.ok(
+    !fs.readFileSync(file, "utf8").includes("deepseek-r1-distill-qwen-32b"),
+    `${path.relative(repoRoot, file)} still references the retired Workers AI model`,
+  );
+}
 
 console.log("ops rule tests passed");
