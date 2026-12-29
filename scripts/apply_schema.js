@@ -73,6 +73,7 @@ const MIGRATIONS = [
   { file: "schema_week10_event_quality.sql", sentinel: { type: "table", name: "event_quality" } },
   { file: "schema_week10_ops_alerts.sql", sentinel: { type: "table", name: "ops_alerts" } },
   { file: "schema_week10b_quality_snapshots.sql", sentinel: { type: "table", name: "event_quality_snapshots" } },
+  { file: "schema_week11_calibration_partial.sql", sentinel: { type: "table", name: "calibration_partial" } },
 ];
 
 /**

@@ -212,6 +212,15 @@ export function workersAIText(result: any): string | null {
   return typeof content === "string" ? content : null;
 }
 
+/**
+ * @cf/qwen/qwen3.8-27b defaults to reasoning_effort "xhigh", which can spend a
+ * small max_tokens budget entirely on hidden reasoning and return no visible
+ * answer. "low" is the lowest value its model page documents.
+ */
+export function workersReasoningOptions(model: string): { reasoning_effort?: "low" } {
+  return model === "@cf/qwen/qwen3.8-27b" ? { reasoning_effort: "low" } : {};
+}
+
 async function tryWorkersAI(env: Env, model: string, req: InferenceRequest): Promise<string | null> {
   const used = await unitsUsedToday(env, "workers_ai");
   if (used >= DAILY_CAPS["workers_ai"]) return null;
@@ -230,6 +239,7 @@ async function tryWorkersAI(env: Env, model: string, req: InferenceRequest): Pro
   const result: any = await env.AI.run(model as any, {
     messages: [{ role: "user", content: req.prompt }],
     max_tokens: req.max_tokens ?? 500,
+    ...workersReasoningOptions(model),
   });
   // env.AI.run()'s response carries the real per-call cost in result.usage.neurons
   // (confirmed 2026-07-21 against the raw HTTP API: a 94-token exchange on

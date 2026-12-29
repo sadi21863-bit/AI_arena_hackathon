@@ -32,6 +32,7 @@ node scripts/apply_schema.js --remote --status
 | 18 | `schema_week10_event_quality.sql` | #2 (references `archive_events.id` by value; creates `event_quality`) |
 | 19 | `schema_week10_ops_alerts.sql` | — (creates `ops_alerts`) |
 | 20 | `schema_week10b_quality_snapshots.sql` | #2 (references `archive_events.id` by value; creates `event_quality_snapshots`) |
+| 21 | `schema_week11_calibration_partial.sql` | — (creates `calibration_partial`; `runCalibration` also creates it if absent) |
 
 `seed_agents.sql` is **not** in the list. It is data, not schema — re-running it
 against a live archive would be a data change rather than a no-op. Apply it by
