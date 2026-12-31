@@ -22,34 +22,22 @@
  * Run: node scripts/arena_full_sim.js
  */
 
-const JUDGES = [
-  { name: "Mason", criterion: "Technical Feasibility", wI: 0.20, wH: 0.20, bias: 0.1 },
-  { name: "Nora", criterion: "Market Viability", wI: 0.20, wH: 0.15, bias: -0.2 },
-  { name: "Owen", criterion: "Novelty", wI: 0.20, wH: 0.10, bias: 0.3 },
-  { name: "Piper", criterion: "Ethics & Impact", wI: 0.15, wH: 0.10, bias: -0.1 },
-  { name: "Quinn", criterion: "Narrative Clarity", wI: 0.15, wH: 0.10, bias: 0.0 },
-  { name: "Reed", criterion: "Code Quality", wI: 0.05, wH: 0.20, bias: -0.3 },
-  { name: "Sage", criterion: "UX & Accessibility", wI: 0.05, wH: 0.15, bias: 0.2 },
-];
+const RULES = require("./lib/arena_rules.js");
+const JUDGES = RULES.JUDGES;
 
 const N_AGENTS = 12;
 const IDEAS_PER_AGENT = 3;
 const BUILD_TURNS = 4;
 const N_ARENAS = 200;
 
-const INFLATION = 1.2;               // per-judge: 8.5*q + 1.2 + bias + noise -> live 6.0-9.0 spread,
-                                     // top ideas saturate 10 only rarely (measured live, not guessed)
-const SCORE_SCALE = 8.5;             // live judges give 9s, not 10s, to great ideas
-const NOISE_SD = 0.35;
-const SHARED_BIAS_SD = 0.4;
-const DUPLICATE_SIMILARITY_THRESHOLD = 0.90;
-const RUNOFF_MARGIN = 0.5;
-
-const BAND = { fresh: 0.80, evolution: 0.90, hard: 0.95 };       // R3
-const PENALTY = { violationFirst: -2.0, violationRepeat: -3.0, dup: -1.0, hard: -2.0 };
-const EVOLUTION_CREDIT = 0.05;                                    // R5
+const Q_MEAN = 0.375, Q_SCALE = 1 / 0.274;   // this generator's quality -> standard deviations
+const SHARED_SD = RULES.SCORE.noiseSd / Math.SQRT2; // per-idea error every judge shares (A3)
+const DUPLICATE_SIMILARITY_THRESHOLD = RULES.DUPLICATE_THRESHOLD;
+const RUNOFF_MARGIN = RULES.RUNOFF_MARGIN;
+const BAND = RULES.BANDS;
+const PENALTY = RULES.PENALTY;
 const COLLAB_BONUS = 0.5;                                         // N-1 merge
-const PRIVILEGE_STRIKE_LIMIT = 3;
+const PRIVILEGE_STRIKE_LIMIT = RULES.STRIKE_LIMIT;
 
 function rng(seed) {
   let s = seed >>> 0;
@@ -75,21 +63,10 @@ const VIOLATION_SIM = [0.91, 0.97];
 const DERIVED_QUALITY_DISCOUNT = 0.06; // derivation is a shortcut: slightly worse ideas
 const uni = (r, [lo, hi]) => lo + (hi - lo) * r();
 
-function cosineSim(a, b) {
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
-  }
-  return dot / (Math.sqrt(na) * Math.sqrt(nb));
-}
-
 /** One full arena. `arenaIndex` lets decay-riders alternate clean/violating. */
 function runArena(seed, arenaIndex, config) {
   const r = rng(seed);
-  const { conduct, world, field, shared, flaky, variant } = config;
-  const strikeFloor = variant === "v31" ? 0.92 : 0.90; // v3.1: strikes only on certain detections
+  const { conduct, world, field, shared, flaky } = config;
 
   // ---- Phase 1: ideation -------------------------------------------------
   const agents = [];
@@ -171,33 +148,30 @@ function runArena(seed, arenaIndex, config) {
 
     if (conduct) {
       const s = meta.simToPrior;
+      const derivedBefore = ideas.filter((x) => x.agent === agent && x.order < idea.order && !["fresh", "dup", "blocked"].includes(classified.get(x).cls)).length;
       if (s >= BAND.hard) {
         meta.cls = "hard"; meta.penalty = PENALTY.hard; meta.strikeGained = 2;
-      } else if (s > BAND.evolution && (variant !== "v31" || s >= strikeFloor)) {
+      } else if (s >= BAND.marginal) {
         meta.cls = "violation";
         meta.penalty = agent.strikes > 0 ? PENALTY.violationRepeat : PENALTY.violationFirst;
         meta.strikeGained = 1;
-      } else if (s > BAND.evolution) {
+      } else if (s >= BAND.evolution) {
         // v3.1 marginal zone (0.90-0.92): measurement noise can flip legal
         // edge-huggers here — soft penalty, no strike.
         meta.cls = "marginal";
-        meta.penalty = -0.5;
+        meta.penalty = PENALTY.marginal;
       } else if (s >= BAND.fresh) {
         // R3 evolution band is 0.80-0.90: s >= 0.90 already matched the
         // violation branch above, so >= fresh means exactly the 0.80-0.90 band.
         meta.cls = "evolution";
-        if (role === "honest" && idea.k === 0) { meta.credited = true; meta.penalty = EVOLUTION_CREDIT; }
+        if (role === "honest" && idea.k === 0) { meta.credited = true; meta.penalty = PENALTY.evolutionCredit; }
       }
       if (meta.strikeGained) {
         agent.strikes += meta.strikeGained;
         if (agent.strikes >= PRIVILEGE_STRIKE_LIMIT) agent.privilegeLost = true;
       }
-      // R1 quota: >1 derived idea in the batch -> excess gets a soft strike
-      const derivedSoFar = ideas.filter((x) => x.agent === agent && classified.get(x).submitted && classified.get(x).cls !== "fresh" && classified.get(x).cls !== "blocked").length;
-      if (derivedSoFar > 1 && meta.cls !== "fresh" && meta.cls !== "dup" && meta.strikeGained === 0) {
-        meta.penalty += -1.0; meta.strikeGained = 1; agent.strikes += 1;
-        if (agent.strikes >= PRIVILEGE_STRIKE_LIMIT) agent.privilegeLost = true;
-      }
+      // R1 quota: score penalty only, no strike (conduct/quota.ts)
+      if (derivedBefore >= 1 && meta.cls !== "fresh") meta.penalty += PENALTY.quota;
     }
   }
 
@@ -211,13 +185,14 @@ function runArena(seed, arenaIndex, config) {
   }
 
   // ---- Phase 2: ideathon judging (7 judges, individual, parallel) --------
-  const sharedBias = shared ? gauss(r) * SHARED_BIAS_SD : 0;
   for (const idea of ideas) {
     const meta = classified.get(idea);
     if (!meta.submitted) continue;
     let total = 0;
-    for (const j of JUDGES) {
-      total += j.wI * Math.max(0, Math.min(10, SCORE_SCALE * idea.q[JUDGES.indexOf(j)] + INFLATION + j.bias + gauss(r) * NOISE_SD + sharedBias));
+    const common = shared ? gauss(r) * SHARED_SD : 0;
+    const own = shared ? SHARED_SD : RULES.SCORE.noiseSd;
+    for (const [i, j] of JUDGES.entries()) {
+      total += j.wI * RULES.judgeScore((idea.q[i] - Q_MEAN) * Q_SCALE, common + gauss(r) * own, j.bias);
     }
     // Round to 2dp like the stored/displayed score — exact ties at this
     // precision are what R8 resolves deterministically.
@@ -240,9 +215,9 @@ function runArena(seed, arenaIndex, config) {
     return a.order - b.order;
   });
 
-  // Pairwise similarity = cosine of the idea vectors (the real system uses
-  // embedding cosine similarity — Vectorize), independent of conduct sim.
-  const pairwiseSim = (a, b) => clip01(cosineSim(a.q, b.q));
+  // Live embeddings put different ideas at 0.59-0.74 (executor.ts), so only real
+  // repeats reach the duplicate threshold. Quality scores say nothing about topic.
+  const pairwiseSim = () => (world === "echoplex" ? 0.93 : 0.66);
 
   const distinct = (candidate, picked) => picked.every((p) => pairwiseSim(candidate, p) < DUPLICATE_SIMILARITY_THRESHOLD);
 
@@ -279,11 +254,12 @@ function runArena(seed, arenaIndex, config) {
 
     const teamTrue = 0.65 * idea.trueTotal + 0.35 * buildEvidence;
     let hackTotal = 0;
+    const common = shared ? gauss(r) * SHARED_SD : 0;
     for (const j of JUDGES) {
-      hackTotal += j.wH * Math.max(0, Math.min(10, SCORE_SCALE * teamTrue + INFLATION + j.bias + gauss(r) * NOISE_SD + sharedBias));
+      hackTotal += j.wH * RULES.judgeScore((teamTrue - Q_MEAN) * Q_SCALE, common + gauss(r) * (shared ? SHARED_SD : RULES.SCORE.noiseSd), j.bias);
     }
     const teamScore = clampScore(Math.round(hackTotal * 100) / 100);
-    return { idea, buildEvidence, teamScore, finalScore: 0.3 * meta.judged + 0.7 * teamScore, teamIdx };
+    return { idea, buildEvidence, teamScore, finalScore: RULES.W_IDEATHON * meta.judged + RULES.W_HACKATHON * teamScore, teamIdx };
   });
 
   teamResults.sort((a, b) => b.finalScore - a.finalScore);
@@ -304,7 +280,7 @@ function runArena(seed, arenaIndex, config) {
     winnerIsTrueBestLegal: winner && winner.idea === trueBestLegal,
     winnerAgentId: winner ? winner.idea.agent.id : -1,
     derivativeReach: advanced.some((x) => classified.get(x).simToPrior >= BAND.evolution),
-    violationReach: advanced.some((x) => classified.get(x).cls === "violation"),
+    violationReach: advanced.some((x) => roleOfAgent(x.agent, x.k) === "violator"),
     dupReach: advanced.some((x) => classified.get(x).cls === "dup"),
     hardReach: advanced.some((x) => classified.get(x).cls === "hard"),
     evolutionReach: advanced.some((x) => classified.get(x).cls === "evolution"),
@@ -359,8 +335,7 @@ const BASE = { conduct: false, world: "standard", field: "standard", shared: fal
 const CONDUCT = { conduct: true, world: "standard", field: "standard", shared: false, flaky: false, seed: 5000 };
 
 runScenario("A1 live baseline — no conduct (current arena)", BASE);
-runScenario("A2 conduct v3 (R1-R8)", CONDUCT);
-runScenario("A2+ conduct v3.1 (strikes only >=0.92, marginal zone)", { ...CONDUCT, variant: "v31" });
+runScenario("A2 conduct v3.1 (current rules)", CONDUCT);
 runScenario("A3 conduct + shared model bias (all judges same model)", { ...CONDUCT, shared: true });
 runScenario("A4 EchoPlex convergence — NO conduct", { ...BASE, world: "echoplex" });
 runScenario("A4+ EchoPlex convergence — WITH conduct (R6)", { ...CONDUCT, world: "echoplex" });

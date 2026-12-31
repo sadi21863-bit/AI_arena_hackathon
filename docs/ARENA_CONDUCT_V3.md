@@ -1,6 +1,9 @@
 # ARENA Code of Conduct v3 — Design & Simulation Evidence
 
 Status: **proposed, sim-validated** (not yet implemented in `executor.ts`).
+
+> **Numbers below are historical.** The sims were updated on 2026-12-31 to the
+> current rules and to live judge-score behaviour; re-run them for current figures.
 All quantitative claims below come from two local simulations in `scripts/`:
 `conduct_sim.js` (agent behavior vs. rules) and `judges_sim.js` (judge mechanics).
 Nothing in this file changed production code.

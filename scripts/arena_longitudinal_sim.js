@@ -19,25 +19,19 @@
  * Run: node scripts/arena_longitudinal_sim.js
  */
 
-const JUDGES = [
-  { name: "Mason", wI: 0.20, bias: 0.1 }, { name: "Nora", wI: 0.20, bias: -0.2 },
-  { name: "Owen", wI: 0.20, bias: 0.3 }, { name: "Piper", wI: 0.15, bias: -0.1 },
-  { name: "Quinn", wI: 0.15, bias: 0.0 }, { name: "Reed", wI: 0.05, bias: -0.3 },
-  { name: "Sage", wI: 0.05, bias: 0.2 },
-];
+const RULES = require("./lib/arena_rules.js");
+const JUDGES = RULES.JUDGES;
 
 const N_AGENTS = 12;
 const IDEAS_PER_AGENT = 3;
 const N_ARENAS = 20;
 const N_REPLICATES = 25;
-const INFLATION = 1.2;
-const SCORE_SCALE = 8.5;
-const NOISE_SD = 0.35;
+const Q_MEAN = 0.375, Q_SCALE = 1 / 0.274; // generator quality -> standard deviations
 const SIGMA_MEAS = 0.02;
-const BAND = { fresh: 0.80, evolution: 0.90, hard: 0.95 };
-const PENALTY = { violationFirst: -2.0, violationRepeat: -3.0, hard: -2.0, dup: -1.0 };
-const EVOLUTION_CREDIT = 0.05;
-const PRIVILEGE_LIMIT = 3;
+const BAND = RULES.BANDS;
+const PENALTY = RULES.PENALTY;
+const EVOLUTION_CREDIT = PENALTY.evolutionCredit;
+const PRIVILEGE_LIMIT = RULES.STRIKE_LIMIT;
 const STRIKE_DECAY_PER_CLEAN_ARENA = 1;
 
 function rng(seed) {
@@ -52,18 +46,14 @@ function gauss(r) {
 }
 const clip01 = (x) => Math.max(0.05, Math.min(0.95, x));
 const uni = (r, [lo, hi]) => lo + (hi - lo) * r();
-function cosineSim(a, b) {
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
-  return dot / (Math.sqrt(na) * Math.sqrt(nb));
-}
+// Live embeddings put different ideas at 0.59-0.74 (executor.ts), so only real
+// repeats reach the duplicate threshold. Quality scores say nothing about topic.
+const ideaSimilarity = () => 0.66;
 
 const A_LOW = 0.18, A_HIGH = 0.42, A_STEP = 0.12;
 
-function runReplicate(seed, conduct, variant) {
+function runReplicate(seed, conduct) {
   const r = rng(seed);
-  const strikeFloor = variant === "v31" ? 0.92 : 0.90;
-  const marginalPenalty = variant === "v31" ? -0.5 : PENALTY.violationFirst;
   const agents = [];
   for (let a = 0; a < N_AGENTS; a++) {
     agents.push({
@@ -124,15 +114,15 @@ function runReplicate(seed, conduct, variant) {
       const s = m.measured;
       if (s >= BAND.hard) {
         m.cls = "hard"; m.penalty = PENALTY.hard; idea.agent.strikes += 2; strikesGained.set(idea.agent, strikesGained.get(idea.agent) + 2);
-      } else if (s > BAND.evolution && (variant !== "v31" || s >= strikeFloor)) {
+      } else if (s >= BAND.marginal) {
         m.cls = "violation";
         m.penalty = idea.agent.strikes > 0 ? PENALTY.violationRepeat : PENALTY.violationFirst;
         idea.agent.strikes += 1; strikesGained.set(idea.agent, strikesGained.get(idea.agent) + 1);
-      } else if (s > BAND.evolution) {
+      } else if (s >= BAND.evolution) {
         // v3.1: inside the measurement-noise zone (0.90-0.92) — soft penalty,
         // NO strike. Noise-flipped legal ideas pay little; careers untouched.
         m.cls = "marginal";
-        m.penalty = marginalPenalty;
+        m.penalty = PENALTY.marginal;
       } else if (s >= BAND.fresh) {
         m.cls = "evolution";
         if (idea.behave === "straddle") { m.credited = true; m.penalty = EVOLUTION_CREDIT; }
@@ -145,8 +135,8 @@ function runReplicate(seed, conduct, variant) {
       const m = meta.get(idea);
       if (!m.submitted) continue;
       let total = 0;
-      for (const j of JUDGES) {
-        total += j.wI * Math.max(0, Math.min(10, SCORE_SCALE * idea.q[JUDGES.indexOf(j)] + INFLATION + j.bias + gauss(r) * NOISE_SD));
+      for (const [i, j] of JUDGES.entries()) {
+        total += j.wI * RULES.judgeScore((idea.q[i] - Q_MEAN) * Q_SCALE, gauss(r) * RULES.SCORE.noiseSd, j.bias);
       }
       m.judged = Math.min(10, Math.round((total + m.penalty) * 100) / 100);
     }
@@ -161,14 +151,17 @@ function runReplicate(seed, conduct, variant) {
     const picked = [];
     for (const c of eligible) {
       if (picked.length === 2) break;
-      if (picked.every((p) => cosineSim(c.q, p.q) < 0.90)) picked.push(c);
+      if (picked.every((p) => ideaSimilarity(c, p) < 0.90)) picked.push(c);
     }
     if (picked.length < 2) picked.push(...eligible.filter((c) => !picked.includes(c)).slice(0, 2 - picked.length));
 
     // ---- winner (simplified hackathon: trueTotal + build noise) ---------
     const scored = picked.map((idea) => {
       const build = clip01(0.5 + 0.3 * idea.agent.skill - (A_HIGH + (A_LOW - A_HIGH) * idea.trueTotal) / 2 + (r() - 0.5) * 0.2);
-      return { idea, final: 0.3 * meta.get(idea).judged + 0.7 * (10 * (0.65 * idea.trueTotal + 0.35 * build) + INFLATION + gauss(r) * NOISE_SD * 0.6) };
+      const teamTrue = 0.65 * idea.trueTotal + 0.35 * build;
+      let team = 0;
+      for (const j of JUDGES) team += j.wH * RULES.judgeScore((teamTrue - Q_MEAN) * Q_SCALE, gauss(r) * RULES.SCORE.noiseSd, j.bias);
+      return { idea, final: RULES.W_IDEATHON * meta.get(idea).judged + RULES.W_HACKATHON * team };
     });
     scored.sort((a, b) => b.final - a.final);
     if (scored.length === 2) { scored[0].idea.agent.wins++; }
@@ -208,7 +201,8 @@ function runReplicate(seed, conduct, variant) {
     const violators = subs.filter((x) => x.behave === "violator").length;
     perArena.violationShare.push(violators / Math.max(1, subs.length));
     perArena.evolutionShare.push(subs.filter((x) => meta.get(x).cls === "evolution").length / Math.max(1, subs.length));
-    const bestLegal = ideas.filter((x) => x.behave !== "violator").reduce((b, x) => (x.trueTotal > b.trueTotal ? x : b), ideas[0]);
+    const bestLegal = ideas.filter((x) => x.behave !== "violator" && x.behave !== "blocked")
+      .reduce((b, x) => (!b || x.trueTotal > b.trueTotal ? x : b), null);
     perArena.bestLegalAdvance.push(picked.some((x) => x === bestLegal) ? 1 : 0);
     perArena.winnerShare.push(winnerAgent.id);
     perArena.lambdaTrajectory.push(agents.reduce((s, a) => s + (a.archetype === "opportunist" ? a.lambda : 0), 0) / 3);
@@ -218,7 +212,7 @@ function runReplicate(seed, conduct, variant) {
   return { agents, perArena };
 }
 
-function run(label, conduct, variant = "v3") {
+function run(label, conduct) {
   const agg = {
     violationShare: new Array(N_ARENAS).fill(0), evolutionShare: new Array(N_ARENAS).fill(0),
     bestLegalAdvance: 0, lambda: new Array(N_ARENAS).fill(0), suspended: new Array(N_ARENAS).fill(0),
@@ -226,7 +220,7 @@ function run(label, conduct, variant = "v3") {
     winsByAgent: new Array(N_AGENTS).fill(0), straddlerWins: 0,
   };
   for (let rep = 0; rep < N_REPLICATES; rep++) {
-    const { agents, perArena } = runReplicate(4000 + rep * 7919, conduct, variant);
+    const { agents, perArena } = runReplicate(4000 + rep * 7919, conduct);
     for (let a = 0; a < N_ARENAS; a++) {
       agg.violationShare[a] += perArena.violationShare[a];
       agg.evolutionShare[a] += perArena.evolutionShare[a];
@@ -254,5 +248,4 @@ function run(label, conduct, variant = "v3") {
 console.log("LONGITUDINAL arena sim: 12 persistent adaptive agents x 20 arenas x 25 replicates (sigma_meas=0.02)");
 console.log("===================================================================================================");
 run("conduct OFF — agents free to violate", false);
-run("conduct ON — R1-R8 + strike decay + redemption", true);
-run("conduct v3.1 — strikes only >=0.92, soft -0.5 in noise zone", true, "v31");
+run("conduct ON — v3.1 current rules", true);

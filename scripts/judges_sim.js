@@ -39,18 +39,11 @@ const N_AGENTS = 12;
 const IDEAS_PER_AGENT = 3;
 const N_EVENTS = 40;
 const N_TRIALS = 300;
-const JUDGES = [
-  { name: "Mason", w: 0.20, bias: 0.1 },   // personality: lenient on feasibility
-  { name: "Nora", w: 0.20, bias: -0.2 },   // harsh on market
-  { name: "Owen", w: 0.20, bias: 0.3 },    // generous on novelty
-  { name: "Piper", w: 0.15, bias: -0.1 },
-  { name: "Quinn", w: 0.15, bias: 0.0 },
-  { name: "Reed", w: 0.05, bias: -0.3 },   // code quality nitpicker
-  { name: "Sage", w: 0.05, bias: 0.2 },
-];
-const NOISE_SD = 0.35;          // per-judge noise (scaled to 0-10 scores)
-const INFLATION = 1.8;          // score = 10*q + inflation + bias + noise
-const SHARED_BIAS_SD = 0.4;     // W2: model-level shared bias (correlated errors)
+const RULES = require("./lib/arena_rules.js");
+const JUDGES = RULES.JUDGES.map((j) => ({ name: j.name, w: j.wI, bias: j.bias }));
+const Q_MEAN = 0.5, Q_SCALE = 1 / 0.230;  // this generator's quality -> standard deviations
+const NOISE = RULES.SCORE.noiseSd;
+const SHARED = NOISE / Math.SQRT2;        // W2: half the error variance is shared per idea
 const QUALITY_CORRELATION = 0.55; // ideas good on one criterion tend to be good on others
 
 function rng(seed) {
@@ -96,14 +89,10 @@ function runTrial(seed, method, world) {
     }
     const trueRank = ideas.slice().sort((x, y) => y.trueTotal - x.trueTotal);
 
-    const shared = world === "shared" ? gauss(r) * SHARED_BIAS_SD : 0;
     const judgeObserved = ideas.map((idea) => {
-      const obs = JUDGES.map((j, i) => {
-        const own = 10 * idea.q[i] + INFLATION + j.bias + gauss(r) * NOISE_SD;
-        const model = shared + gauss(r) * NOISE_SD * (world === "shared" ? 1 : 0.2);
-        return Math.max(0, Math.min(10, own + model));
-      });
-      return obs;
+      const common = world === "shared" ? gauss(r) * SHARED : 0; // differs per idea, so it can reorder ideas
+      const own = world === "shared" ? SHARED : NOISE;
+      return JUDGES.map((j, i) => RULES.judgeScore((idea.q[i] - Q_MEAN) * Q_SCALE, common + gauss(r) * own, j.bias));
     });
 
     let totals;
@@ -124,12 +113,8 @@ function runTrial(seed, method, world) {
       });
     } else if (method === "panel") {
       calls = 1;
-      const panelNoise = gauss(r) * NOISE_SD;
-      const panelBias = world === "shared" ? shared + 0.15 : 0.1;
-      totals = ideas.map((idea, idx) => {
-        const consensus = 10 * idea.trueTotal + INFLATION + panelBias + panelNoise + gauss(r) * NOISE_SD * 0.3;
-        return Math.max(0, Math.min(10, consensus));
-      });
+      // one call, assumed no more and no less noisy than a single judge
+      totals = ideas.map((idea) => RULES.judgeScore((idea.trueTotal - Q_MEAN) * Q_SCALE, gauss(r) * NOISE));
     }
 
     const judged = ideas.map((idea, i) => ({ idea, total: totals[i], rounded: Math.round(totals[i] * 100) / 100 }));
