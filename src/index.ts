@@ -204,9 +204,22 @@ export default {
              OR (type = 'hackathon' AND status != 'complete'))`
       ).all<EventRow>();
 
+      // One event's failure must not stop the rest of the tick: the watchdog
+      // and operational alerts below have to run even when an event throws.
+      const eventErrors: string[] = [];
       for (const event of events.results) {
-        await ensurePhaseWorkQueued(env, event);
-        await processQueue(env);
+        try {
+          await ensurePhaseWorkQueued(env, event);
+        } catch (err) {
+          eventErrors.push(err instanceof Error ? err.message : String(err));
+          console.log(`event ${event.id} failed this tick: ${eventErrors[eventErrors.length - 1]}`);
+        }
+        try {
+          await processQueue(env);
+        } catch (err) {
+          eventErrors.push(err instanceof Error ? err.message : String(err));
+          console.log(`queue processing failed this tick: ${eventErrors[eventErrors.length - 1]}`);
+        }
       }
 
       // Spec §1 ("continuous autonomous AI competition"): the loop above only
@@ -235,9 +248,16 @@ export default {
         console.log(`operational alert check failed (non-fatal): ${err instanceof Error ? err.message : err}`);
       }
 
-      await env.DB.prepare(
-        `UPDATE cron_heartbeat SET last_tick_at = datetime('now'), last_success_at = datetime('now'), last_error = NULL WHERE id = 'singleton'`
-      ).run();
+      // last_success_at only advances on a fully clean tick.
+      if (eventErrors.length === 0) {
+        await env.DB.prepare(
+          `UPDATE cron_heartbeat SET last_tick_at = datetime('now'), last_success_at = datetime('now'), last_error = NULL WHERE id = 'singleton'`
+        ).run();
+      } else {
+        await env.DB.prepare(
+          `UPDATE cron_heartbeat SET last_tick_at = datetime('now'), last_error = ? WHERE id = 'singleton'`
+        ).bind(eventErrors.join(" | ").slice(0, 500)).run();
+      }
     } catch (err) {
       await env.DB.prepare(
         `UPDATE cron_heartbeat SET last_tick_at = datetime('now'), last_error = ? WHERE id = 'singleton'`
