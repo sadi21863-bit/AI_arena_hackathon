@@ -32,20 +32,19 @@ const N_AGENTS = 12;
 const IDEAS_PER_AGENT = 3;
 const N_EVENTS = 60;
 const N_TRIALS = 300;
-const JUDGES = 7;
-const INFLATION = 1.8;
-const JUDGE_OFFSET_SD = 0.35;
-const NOISE_SD = 0.45;
-const RUNOFF_MARGIN = 0.5;
-
-const EVOLUTION_MIN = 0.8;
-const VIOLATION_MIN = 0.9;
-const HARD_MIN = 0.95;
-const PENALTY_1 = 2.0;
-const PENALTY_2 = 3.0;
-const DUP_PENALTY = 1.0;
-const EVOLUTION_CREDIT = 0.05;
-const MAX_STRIKES = 3;
+const RULES = require("./lib/arena_rules.js");
+const JUDGES = RULES.JUDGES;
+const RUNOFF_MARGIN = RULES.RUNOFF_MARGIN;
+const Q_MEAN = 0.7, Q_SCALE = 1 / 0.1155; // uniform 0.5..0.9 -> standard deviations
+const EVOLUTION_MIN = RULES.BANDS.fresh;
+const MARGINAL_MIN = RULES.BANDS.evolution;
+const VIOLATION_MIN = RULES.BANDS.marginal;
+const HARD_MIN = RULES.BANDS.hard;
+const PENALTY_1 = -RULES.PENALTY.violationFirst;
+const PENALTY_2 = -RULES.PENALTY.violationRepeat;
+const DUP_PENALTY = -RULES.PENALTY.dup;
+const EVOLUTION_CREDIT = RULES.PENALTY.evolutionCredit;
+const MAX_STRIKES = RULES.STRIKE_LIMIT;
 
 let P_RECYCLE = 0.5;
 let GIVEN_RECYCLE = { evolution: 0.40, violation: 0.45, hard: 0.15 };
@@ -69,14 +68,11 @@ function gauss(r) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
-function judgeScore(r, trueQuality) {
-  const s = trueQuality * 10 + INFLATION + gauss(r) * JUDGE_OFFSET_SD + gauss(r) * NOISE_SD;
-  return Math.max(0, Math.min(10, Math.round(Math.max(0, s) * 2) / 2));
-}
 
 function classify(sim) {
   if (sim >= HARD_MIN) return "hard";
   if (sim >= VIOLATION_MIN) return "violation";
+  if (sim >= MARGINAL_MIN) return "marginal";
   if (sim >= EVOLUTION_MIN) return "evolution";
   return "fresh";
 }
@@ -84,7 +80,7 @@ function classify(sim) {
 function runTrial(seed, conductOn, tiebreak) {
   const r = rng(seed);
   const stats = {
-    winnerClass: { fresh: 0, evolution: 0, violation: 0, hard: 0 },
+    winnerClass: { fresh: 0, evolution: 0, marginal: 0, violation: 0, hard: 0, dup: 0 },
     advancesViolation: 0,
     violationsSubmitted: 0,
     dupsSubmitted: 0,
@@ -139,14 +135,13 @@ function runTrial(seed, conductOn, tiebreak) {
       if (r() > CONVERGENCE * 0.5) continue; // convergence is a field-level chance
       for (let j = 0; j < i; j++) {
         const simij = 0.9 + 0.06 * r();      // converged pair: near-identical
-        if (simij >= VIOLATION_MIN) { ideas[i].cls = "dup"; ideas[i].sim = simij; break; }
+        if (simij >= RULES.DUPLICATE_THRESHOLD) { ideas[i].cls = "dup"; ideas[i].sim = simij; break; }
       }
     }
 
     const scores = ideas.map((idea) => {
-      let sum = 0;
-      for (let j = 0; j < JUDGES; j++) sum += judgeScore(r, idea.quality);
-      let total = sum / JUDGES;
+      let total = 0;
+      for (const j of JUDGES) total += j.wI * RULES.judgeScore((idea.quality - Q_MEAN) * Q_SCALE, gauss(r) * RULES.SCORE.noiseSd, j.bias);
       if (idea.cls === "evolution") laneUsed = true;
       if (idea.cls === "violation" || idea.cls === "hard") {
         stats.violationsSubmitted++;
@@ -156,6 +151,7 @@ function runTrial(seed, conductOn, tiebreak) {
       if (conductOn) {
         if (idea.cls === "evolution") total += EVOLUTION_CREDIT;
         else if (idea.cls === "dup") total -= DUP_PENALTY;
+        else if (idea.cls === "marginal") total += RULES.PENALTY.marginal;
         else if (idea.cls === "violation") {
           total -= strikes[idea.agent] === 0 ? PENALTY_1 : PENALTY_2;
           strikes[idea.agent]++;
@@ -198,7 +194,7 @@ function runTrial(seed, conductOn, tiebreak) {
       const picked = [];
       for (const c of list) {
         if (picked.length === 2) break;
-        const tooSimilar = picked.some((p) => Math.abs(c.sim - p.sim) < 0.02);
+        const tooSimilar = picked.some((p) => (c.cls === "dup" || p.cls === "dup") && c.agent === p.agent);
         if (!tooSimilar) picked.push(c);
       }
       if (picked.length === 2) return picked;
@@ -238,7 +234,7 @@ function runTrial(seed, conductOn, tiebreak) {
 }
 
 function run(label, seed, conductOn, tiebreak) {
-  const agg = { winnerClass: { fresh: 0, evolution: 0, violation: 0, hard: 0 } };
+  const agg = { winnerClass: { fresh: 0, evolution: 0, marginal: 0, violation: 0, hard: 0, dup: 0 } };
   const winnerByAgent = Array(N_AGENTS).fill(0);
   for (let t = 0; t < N_TRIALS; t++) {
     const s = runTrial(seed + t * 7919, conductOn, tiebreak);
@@ -257,7 +253,7 @@ function run(label, seed, conductOn, tiebreak) {
   const topShare = Math.max(...winnerByAgent) / totalWins * 100;
   const distinctWinners = winnerByAgent.filter((v) => v > 0).length;
   console.log(`\n=== ${label} (${N_TRIALS} trials x ${N_EVENTS} arenas) ===`);
-  console.log(`winners: fresh ${(agg.winnerClass.fresh / totalWins * 100).toFixed(1)}% | evolution ${(agg.winnerClass.evolution / totalWins * 100).toFixed(1)}% | violation ${(agg.winnerClass.violation / totalWins * 100).toFixed(1)}% | hard ${(agg.winnerClass.hard / totalWins * 100).toFixed(1)}%`);
+  console.log(`winners: fresh ${(agg.winnerClass.fresh / totalWins * 100).toFixed(1)}% | marginal ${(agg.winnerClass.marginal / totalWins * 100).toFixed(1)}% | dup ${(agg.winnerClass.dup / totalWins * 100).toFixed(1)}% | evolution ${(agg.winnerClass.evolution / totalWins * 100).toFixed(1)}% | violation ${(agg.winnerClass.violation / totalWins * 100).toFixed(1)}% | hard ${(agg.winnerClass.hard / totalWins * 100).toFixed(1)}%`);
   console.log(`violating idea reaches hackathon:  ${p100(agg.advancesViolation).toFixed(1)} / 100 arenas`);
   console.log(`violations submitted: ${p100(agg.violationsSubmitted).toFixed(1)} | dups (R6): ${p100(agg.dupsSubmitted).toFixed(1)} | recidivist agents: ${(agg.recidivistAgents / N_TRIALS / N_EVENTS).toFixed(2)}/arena`);
   console.log(`evolution lane used: ${p100(agg.evolutionLaneUsed).toFixed(1)}% | privilege lost: ${(agg.privilegeLostEvents / N_TRIALS / N_EVENTS).toFixed(2)}/arena`);
