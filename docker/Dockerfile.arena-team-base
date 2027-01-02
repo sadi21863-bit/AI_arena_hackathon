@@ -64,7 +64,7 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" && \
 # by that mount.
 #
 # No custom provider block: the driver model comes from the dispatch (`model`
-# input, default openrouter/recursive/flint-v1.0:free as of 2026-10-25, with
+# input, default openrouter/recursive/flint-v1.1:free as of 2027-01-02, with
 # `fallback_model` default openrouter/nvidia/nemotron-3-ultra-550b-a55b:free as
 # attempt 3 when both pools fail the pinned model) authenticated via
 # auth.json, not from config. A `workers-ai`

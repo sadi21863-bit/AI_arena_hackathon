@@ -42,7 +42,7 @@ on:
       model:
         description: "OpenCode model id for this turn (free-model ids churn — config, not workflow edit)"
         required: false
-        default: "openrouter/recursive/flint-v1.0:free"
+        default: "openrouter/recursive/flint-v1.1:free"
         type: string
       fallback_model:
         description: "Attempt-3 model when both pools fail the pinned model (upstream-outage survival, not quota)"
@@ -299,7 +299,10 @@ jobs:
           # serialization never emits. Every multi-turn agent session hits this
           # on its second tool call, so it is not an edge case: the model works,
           # the driver cannot talk to it.
-          # The pinned PRIMARY is recursive/flint-v1.0:free as of 2026-10-25:
+          # The pinned PRIMARY is recursive/flint-v1.1:free as of 2027-01-02:
+          # v1.0 is no longer listed on OpenRouter's live /models catalog.
+          # Tool-call behavior of v1.1 is NOT yet live-tested; verify before merge:
+          # the 2026-10-25 note below recounts how v1.0 was originally pinned:
           # the 2026-10-18 pin (nemotron-3-super-120b-a12b) went upstream-dead on
           # 2026-10-25 — HTTP 404 "Provider returned error" with "Function ...
           # Not found for account" on both pools, before a single tool call. It
@@ -316,7 +319,7 @@ jobs:
           # Free-model availability is volatile; if the pinned primary starts
           # 404ing or returning provider errors, re-probe the catalog rather than
           # assuming the id rotted.
-          MODEL: ${{ inputs.model || github.event.client_payload.model || 'openrouter/recursive/flint-v1.0:free' }}
+          MODEL: ${{ inputs.model || github.event.client_payload.model || 'openrouter/recursive/flint-v1.1:free' }}
           FALLBACK_MODEL: ${{ inputs.fallback_model || github.event.client_payload.fallback_model || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
         run: |
           set +e

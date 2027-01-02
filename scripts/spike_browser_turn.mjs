@@ -34,7 +34,7 @@ import { spawnSync } from "node:child_process";
 
 const REPO = "AI-arena-hackathon/arena-team-alpha-d28b420c";
 const WORKFLOW = "team-build-turn.yml";
-const DEFAULT_MODEL = "openrouter/recursive/flint-v1.0:free";
+const DEFAULT_MODEL = "openrouter/recursive/flint-v1.1:free";
 
 // SPEC_AGENT_EMPOWERMENT_2026-08-11.md §4 "Spike run", plus the one explicit
 // instruction the spec's acceptance needs from a small model: name the browser
